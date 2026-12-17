@@ -1,0 +1,29 @@
+name: KidTubeSafe
+options:
+bundleIdPrefix: com.personal.kidtubesafe
+deploymentTarget:
+iOS: "15.0"
+
+targets:
+KidTubeSafe:
+type: application
+platform: iOS
+deploymentTarget: "15.0"
+sources:
+- path: KidTubeSafeApp.swift
+settings:
+base:
+PRODUCT_NAME: KidTubeSafe
+PRODUCT_BUNDLE_IDENTIFIER: com.personal.kidtubesafe
+DISPLAY_NAME: "KidTube Safe"
+MARKETING_VERSION: "1.0.0"
+CURRENT_PROJECT_VERSION: "1"
+SWIFT_VERSION: "5.0"
+# 2 = Chỉ iPad (đổi thành "1,2" nếu muốn chạy thêm trên iPhone)
+TARGETED_DEVICE_FAMILY: "2"
+GENERATE_INFOPLIST_FILE: YES
+INFOPLIST_KEY_CFBundleDisplayName: "KidTube Safe"
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+INFOPLIST_KEY_UILaunchScreen_Generation: YES
+INFOPLIST_KEY_UIRequiresFullScreen: YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown"
