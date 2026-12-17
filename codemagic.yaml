@@ -1,55 +1,30 @@
-============================================================================
-
-Codemagic CI/CD — Tự động sinh dự án Xcode & build file .ipa cho iPadOS 15+
-
-============================================================================
-
-Thư mục gốc Git của bạn chỉ cần đúng 3 tệp:
-
-1. KidTubeSafeApp.swift
-
-2. project.yml
-
-3. codemagic.yaml
-
-============================================================================
-
 workflows:
-ipad-unsigned-ipa:
-name: Build KidTube Safe (.ipa cho iPad Air 2 - Sideloadly/AltStore/TrollStore)
-max_build_duration: 30
-instance_type: mac_mini_m2
-environment:
-xcode: latest
-scripts:
-- name: Cài đặt XcodeGen & tạo KidTubeSafe.xcodeproj
-script: |
-if ! command -v xcodegen >/dev/null 2>&1; then
-brew install xcodegen
-fi
-xcodegen generate
+  ipad-unsigned-ipa:
+    name: Build KidTube Safe (.ipa for iPad Air 2)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Generate Xcode project with XcodeGen
+        script: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned iPadOS 15+ .ipa
+        script: |
+          set -e
+          xcodebuild clean archive \
+            -project KidTubeSafe.xcodeproj \
+            -scheme KidTubeSafe \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/KidTubeSafe.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
 
-  - name: Biên dịch ứng dụng SwiftUI Release (iPadOS 15.0+, không cần trả phí Apple Developer)
-    script: |
-      xcodebuild \
-        -project KidTubeSafe.xcodeproj \
-        -scheme KidTubeSafe \
-        -configuration Release \
-        -sdk iphoneos \
-        -destination "generic/platform=iOS" \
-        CODE_SIGNING_ALLOWED=NO \
-        CODE_SIGNING_REQUIRED=NO \
-        CODE_SIGN_IDENTITY="" \
-        ENABLE_BITCODE=NO \
-        SYMROOT="$CM_BUILD_DIR/build" \
-        clean build
-
-  - name: Đóng gói thành tệp KidTubeSafe-iPadOS15.ipa
-    script: |
-      mkdir -p "$CM_BUILD_DIR/build/ipa/Payload"
-      cp -R "$CM_BUILD_DIR/build/Release-iphoneos/KidTubeSafe.app" "$CM_BUILD_DIR/build/ipa/Payload/"
-      cd "$CM_BUILD_DIR/build/ipa"
-      zip -r -9 KidTubeSafe-iPadOS15.ipa Payload
-      ls -lh KidTubeSafe-iPadOS15.ipa
-artifacts:
-  - build/ipa/*.ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/KidTubeSafe.xcarchive/Products/Applications/KidTubeSafe.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../../KidTubeSafe-iPadOS15.ipa Payload
+    artifacts:
+      - KidTubeSafe-iPadOS15.ipa
