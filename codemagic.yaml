@@ -8,6 +8,7 @@ workflows:
     scripts:
       - name: Generate Xcode project with XcodeGen
         script: |
+          set -e
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
       - name: Build unsigned iPadOS 15+ .ipa
