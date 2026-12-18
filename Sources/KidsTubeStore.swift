@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import Combine
 
 // MARK: - Core App Store (Auto-Refresh, Auto-Categorize, Multi-Child, Live Screen Time)
@@ -325,6 +326,10 @@ final class KidsTubeStore: ObservableObject {
             showToast(language == .vi ? "Video chưa được phụ huynh phê duyệt." : "Video is not approved.", isError: true)
             return
         }
+
+        // Activate playback audio session synchronously on user tap before WKWebView starts
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
 
         let histKey = "\(activeChild.id)_\(video.id)"
         activeResumeSeconds = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
