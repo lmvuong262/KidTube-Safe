@@ -1,6 +1,6 @@
 workflows:
-  ipad-unsigned-ipa:
-    name: Build KidTube Safe (.ipa for iOS & iPadOS 15+)
+  kidstube-ios-ipados-ipa:
+    name: Build KidsTube (.ipa for iPhone & iPadOS 15+)
     max_build_duration: 30
     instance_type: mac_mini_m2
     environment:
@@ -14,23 +14,23 @@ workflows:
           set -e
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
-      - name: Build unsigned iOS & iPadOS 15+ .ipa
+      - name: Build unsigned iPhone & iPadOS 15+ .ipa
         script: |
           set -e
           xcodebuild clean archive \
-            -project KidTubeSafe.xcodeproj \
-            -scheme KidTubeSafe \
+            -project KidsTube.xcodeproj \
+            -scheme KidsTube \
             -destination 'generic/platform=iOS' \
-            -archivePath build/KidTubeSafe.xcarchive \
+            -archivePath build/KidsTube.xcarchive \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-          APP_PATH="build/KidTubeSafe.xcarchive/Products/Applications/KidTubeSafe.app"
+          APP_PATH="build/KidsTube.xcarchive/Products/Applications/KidsTube.app"
           test -d "$APP_PATH"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
-          zip -qry ../../KidTubeSafe-iOS-iPadOS15.ipa Payload
+          zip -qry ../../KidsTube-iOS-iPadOS15.ipa Payload
     artifacts:
-      - KidTubeSafe-iOS-iPadOS15.ipa
+      - KidsTube-iOS-iPadOS15.ipa
