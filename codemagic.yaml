@@ -5,6 +5,9 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
     scripts:
       - name: Generate Xcode project with XcodeGen
         script: |
@@ -23,8 +26,10 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+          APP_PATH="build/KidTubeSafe.xcarchive/Products/Applications/KidTubeSafe.app"
+          test -d "$APP_PATH"
           mkdir -p build/ipa/Payload
-          cp -R build/KidTubeSafe.xcarchive/Products/Applications/KidTubeSafe.app build/ipa/Payload/
+          cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
           zip -qry ../../KidTubeSafe-iPadOS15.ipa Payload
     artifacts:
