@@ -580,9 +580,9 @@ final class FamilySyncCoordinator: ObservableObject {
     DROP POLICY IF EXISTS bapbotv_sync_select ON public.bapbotv_family_sync;
     CREATE POLICY bapbotv_sync_select ON public.bapbotv_family_sync FOR SELECT TO anon, authenticated USING (true);
     DROP POLICY IF EXISTS bapbotv_sync_insert ON public.bapbotv_family_sync;
-    CREATE POLICY bapbotv_sync_insert ON public.bapbotv_family_sync FOR INSERT TO anon, authenticated WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 524288);
+    CREATE POLICY bapbotv_sync_insert ON public.bapbotv_family_sync FOR INSERT TO anon, authenticated WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
     DROP POLICY IF EXISTS bapbotv_sync_update ON public.bapbotv_family_sync;
-    CREATE POLICY bapbotv_sync_update ON public.bapbotv_family_sync FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 524288);
+    CREATE POLICY bapbotv_sync_update ON public.bapbotv_family_sync FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
     """
 
     init() {

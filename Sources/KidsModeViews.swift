@@ -825,7 +825,7 @@ struct KidsTubeRootView: View {
                 } else {
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(store.approvedChannelsForActiveChild) { ch in
-                            let vidCount = store.approvedVideosForActiveChild.filter { $0.channelId == ch.id }.count
+                            let vidCount = store.visibleVideoCount(for: ch)
                             Button {
                                 store.selectedChannelId = ch.id
                                 store.selectedCategory = .all

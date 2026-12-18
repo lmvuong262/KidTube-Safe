@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Real-Time YouTube Channel Search, Full Channel Videos & Playlist Fetcher (Zero API Key)
+// MARK: - Real-Time YouTube Channel Search, Full Channel Videos & Playlist Fetcher (InnerTube + HTML + RSS)
 
 private struct ParsedRSSEntry {
     let videoId: String
@@ -118,7 +118,7 @@ struct FetchedYouTubePlaylist: Sendable {
     let videos: [ManagedVideo]
 }
 
-private struct ParsedHTMLVideoItem {
+private struct ParsedYouTubeVideoItem {
     let videoId: String
     let title: String
     let durationText: String
@@ -130,11 +130,15 @@ enum YouTubeSyncService {
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 14
-        cfg.timeoutIntervalForResource = 24
+        cfg.timeoutIntervalForResource = 28
         return URLSession(configuration: cfg)
     }()
 
-    private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+    private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private static let consentCookie = "SOCS=CAI; CONSENT=YES+cb"
+    private static let innerTubeBrowseURL = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+    private static let innerTubeClientVersion = "2.20250301.00.00"
+    private static let channelVideosTabParams = "EgZ2aWRlb3PyBgQKAjoA"
 
     // MARK: - Live Real-Time YouTube Channel Search
 
@@ -153,16 +157,7 @@ enum YouTubeSyncService {
             return []
         }
 
-        var req = URLRequest(url: url)
-        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
-
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "BapBoSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Không thể kết nối tìm kiếm YouTube."])
-        }
-
+        let html = try await fetchDesktopHTML(from: url)
         if let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
             var found: [YouTubeChannelSearchResult] = []
             var seenIDs = Set<String>()
@@ -193,12 +188,7 @@ enum YouTubeSyncService {
             throw NSError(domain: "BapBoSearch", code: -2, userInfo: [NSLocalizedDescriptionKey: "Chỉ hỗ trợ đường dẫn kênh YouTube hợp lệ."])
         }
 
-        var req = URLRequest(url: finalURL)
-        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await session.data(for: req)
-        guard let html = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "BapBoSearch", code: -3, userInfo: [NSLocalizedDescriptionKey: "Không đọc được trang kênh."])
-        }
+        let html = try await fetchDesktopHTML(from: finalURL)
 
         if let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]),
            let meta = ((rootJSON as? [String: Any])?["metadata"] as? [String: Any])?["channelMetadataRenderer"] as? [String: Any],
@@ -234,65 +224,68 @@ enum YouTubeSyncService {
         throw NSError(domain: "BapBoSearch", code: -4, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy mã kênh (UC...)."])
     }
 
-    // MARK: - Full Channel Videos Fetcher (Combines /videos Page Catalog + RSS Feed)
+    // MARK: - Full Channel Videos Fetcher (Tier 1: InnerTube /browse + Pagination -> Tier 2: HTML -> Tier 3: RSS)
 
     static func fetchLatestVideos(
         for channel: ManagedChannel,
         defaultStatus: VideoApprovalStatus,
         autoCategorize: Bool,
-        limit: Int = 45
+        limit: Int = 80
     ) async throws -> [ManagedVideo] {
-        // Fetch RSS feed and /videos catalog concurrently for broad coverage + accurate dates & durations
         async let rssEntriesTask: [ParsedRSSEntry] = fetchChannelRSSEntries(for: channel)
-        async let pageItemsTask: [ParsedHTMLVideoItem] = fetchChannelVideosPageItems(for: channel, limit: limit)
+        async let catalogItemsTask: [ParsedYouTubeVideoItem] = fetchChannelFullCatalog(for: channel, limit: limit)
 
         let rssEntries = await rssEntriesTask
-        let pageItems = await pageItemsTask
+        let catalogItems = await catalogItemsTask
 
-        if rssEntries.isEmpty && pageItems.isEmpty {
+        if rssEntries.isEmpty && catalogItems.isEmpty {
             throw NSError(domain: "BapBoSync", code: -6, userInfo: [NSLocalizedDescriptionKey: "Kênh chưa phản hồi dữ liệu mới."])
         }
 
         let rssById = Dictionary(uniqueKeysWithValues: rssEntries.map { ($0.videoId, $0) })
-        let pageById = Dictionary(uniqueKeysWithValues: pageItems.map { ($0.videoId, $0) })
+        let catalogById = Dictionary(uniqueKeysWithValues: catalogItems.map { ($0.videoId, $0) })
 
         var orderedIDs: [String] = []
         var seen = Set<String>()
 
-        // Put RSS newest uploads first (preserves exact recent upload order), then append full /videos catalog
-        for e in rssEntries where !seen.contains(e.videoId) {
+        // Prefer full /videos tab order first (clean 16:9 regular videos), then merge any extra RSS entries
+        for item in catalogItems where !seen.contains(item.videoId) && orderedIDs.count < limit {
+            seen.insert(item.videoId)
+            orderedIDs.append(item.videoId)
+        }
+        for e in rssEntries where !seen.contains(e.videoId) && orderedIDs.count < limit {
             seen.insert(e.videoId)
             orderedIDs.append(e.videoId)
-        }
-        for p in pageItems where !seen.contains(p.videoId) && orderedIDs.count < limit {
-            seen.insert(p.videoId)
-            orderedIDs.append(p.videoId)
         }
 
         let today = currentDateStamp()
         var results: [ManagedVideo] = []
         for (idx, vid) in orderedIDs.prefix(limit).enumerated() {
             let rss = rssById[vid]
-            let page = pageById[vid]
-            let title = (page?.title.isEmpty == false ? page?.title : rss?.title) ?? vid
-            let desc = (rss?.description.isEmpty == false ? rss?.description : page?.snippet) ?? ""
-            let isShort = (rss?.isShort ?? false) || (page?.isShort ?? false) || YouTubeValidator.looksLikeShortMetadata(title: title, description: desc)
+            let cat = catalogById[vid]
+            let title = (cat?.title.isEmpty == false ? cat?.title : rss?.title) ?? vid
+            let desc = (rss?.description.isEmpty == false ? rss?.description : cat?.snippet) ?? ""
+            // Only treat as Short if YouTube explicitly flagged it as a Short (NEVER by <60s duration!)
+            let isShort = (rss?.isShort ?? false) || (cat?.isShort ?? false)
             let duration: String
-            if let pd = page?.durationText, !pd.isEmpty {
-                duration = pd
+            if let d = cat?.durationText, !d.isEmpty {
+                duration = d
             } else {
                 duration = isShort ? "SHORTS" : "HD"
             }
 
-            // Preserve stable ordering for catalog videos beyond RSS 15-entry window
+            // Preserve chronological order cleanly
             let published: String
             if let rp = rss?.publishedText, !rp.isEmpty {
                 published = rp
             } else {
-                // Synthetic descending sort key older than recent RSS entries so newest always stay on top
-                let rank = max(1, 99 - idx)
-                published = "2020-01-\(String(format: "%02d", min(28, max(1, rank % 28 + 1))))"
-                _ = today
+                // Descending synthetic date older than current uploads so catalog order stays intact
+                let daysBack = 30 + idx
+                if let synthetic = Calendar.current.date(byAdding: .day, value: -daysBack, to: Date()) {
+                    published = dateStampFormatter.string(from: synthetic)
+                } else {
+                    published = today
+                }
             }
 
             let categories: [LearningCategory]
@@ -313,7 +306,7 @@ enum YouTubeSyncService {
                     channelId: channel.id,
                     channelName: channel.name,
                     title: title,
-                    descriptionSnippet: String(desc.prefix(240)),
+                    descriptionSnippet: desc.isEmpty ? nil : String(desc.prefix(120)),
                     categories: categories,
                     durationText: duration,
                     publishedText: published,
@@ -327,81 +320,69 @@ enum YouTubeSyncService {
         return results
     }
 
-    // MARK: - YouTube Playlist Video Fetcher (Primary /playlist ytInitialData + RSS Fallback)
+    // MARK: - YouTube Playlist Video Fetcher (Tier 1: InnerTube /browse + Pagination -> Tier 2: HTML -> Tier 3: RSS)
 
     static func fetchPlaylistVideos(
         playlistId: String,
         for channel: ManagedChannel,
         autoCategorize: Bool,
-        limit: Int = 80
+        limit: Int = 150
     ) async throws -> FetchedYouTubePlaylist {
         let cleanId = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else {
             throw NSError(domain: "BapBoPlaylist", code: -10, userInfo: [NSLocalizedDescriptionKey: "Mã Playlist không hợp lệ."])
         }
 
-        // 1. Primary: Parse full YouTube Playlist HTML page (supports up to 80-100 videos with real durations)
-        if let playlistURL = URL(string: "https://www.youtube.com/playlist?list=\(cleanId)") {
-            var req = URLRequest(url: playlistURL)
-            req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-            req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        // Tier 1: Direct YouTube InnerTube /browse JSON API (supports up to 100-200 videos via continuation!)
+        if let innerTubeResult = await fetchPlaylistViaInnerTube(playlistId: cleanId, limit: limit),
+           !innerTubeResult.items.isEmpty {
+            let finalTitle = innerTubeResult.title.isEmpty ? "Playlist \(channel.name)" : innerTubeResult.title
+            let mapped = mapPlaylistItemsToManagedVideos(
+                innerTubeResult.items,
+                playlistId: cleanId,
+                channel: channel,
+                autoCategorize: autoCategorize
+            )
+            return FetchedYouTubePlaylist(playlistId: cleanId, title: finalTitle, videos: mapped)
+        }
 
-            if let (data, response) = try? await session.data(for: req),
-               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-               let html = String(data: data, encoding: .utf8),
-               let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
-                let parsedTitle = extractPlaylistTitle(from: rootJSON) ?? "Playlist \(channel.name)"
-                var items: [ParsedHTMLVideoItem] = []
-                var seen = Set<String>()
-                collectPlaylistVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
+        // Tier 2: Desktop HTML /playlist page with consent cookies + continuation
+        if let playlistURL = URL(string: "https://www.youtube.com/playlist?list=\(cleanId)"),
+           let html = try? await fetchDesktopHTML(from: playlistURL),
+           let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
+            let parsedTitle = extractPlaylistTitle(from: rootJSON) ?? "Playlist \(channel.name)"
+            var items: [ParsedYouTubeVideoItem] = []
+            var seen = Set<String>()
+            collectPlaylistVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
 
-                if !items.isEmpty {
-                    let today = currentDateStamp()
-                    let videos = items.map { item -> ManagedVideo in
-                        let cats: [LearningCategory]
-                        if autoCategorize {
-                            cats = VideoAutoCategorizer.classifyVideo(
-                                title: item.title,
-                                description: item.snippet,
-                                channelName: channel.name,
-                                fallback: channel.category
-                            )
-                        } else {
-                            cats = [channel.category]
-                        }
-                        return ManagedVideo(
-                            id: item.videoId,
-                            channelId: channel.id,
-                            channelName: channel.name,
-                            title: item.title,
-                            descriptionSnippet: item.snippet.isEmpty ? nil : String(item.snippet.prefix(240)),
-                            categories: cats,
-                            durationText: item.durationText.isEmpty ? (item.isShort ? "SHORTS" : "HD") : item.durationText,
-                            publishedText: today,
-                            status: .approved,
-                            isShort: item.isShort,
-                            playlistId: cleanId,
-                            isManualAdded: true
-                        )
-                    }
-                    return FetchedYouTubePlaylist(playlistId: cleanId, title: parsedTitle, videos: videos)
-                }
+            if items.count < limit, let token = extractContinuationToken(from: rootJSON) {
+                await appendInnerTubeContinuation(token: token, isPlaylist: true, into: &items, seen: &seen, limit: limit, maxPages: 2)
+            }
+
+            if !items.isEmpty {
+                let mapped = mapPlaylistItemsToManagedVideos(
+                    items,
+                    playlistId: cleanId,
+                    channel: channel,
+                    autoCategorize: autoCategorize
+                )
+                return FetchedYouTubePlaylist(playlistId: cleanId, title: parsedTitle, videos: mapped)
             }
         }
 
-        // 2. Fallback: YouTube Playlist RSS Feed
+        // Tier 3: Official YouTube Playlist RSS Feed Fallback (latest 15 entries)
         guard let rssURL = URL(string: "https://www.youtube.com/feeds/videos.xml?playlist_id=\(cleanId)") else {
             throw NSError(domain: "BapBoPlaylist", code: -11, userInfo: [NSLocalizedDescriptionKey: "URL Playlist không hợp lệ."])
         }
 
         let (data, response) = try await session.data(from: rssURL)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw NSError(domain: "BapBoPlaylist", code: -12, userInfo: [NSLocalizedDescriptionKey: "Không tải được Playlist. Hãy kiểm tra Playlist có ở chế độ Công khai (Public) không."])
+            throw NSError(domain: "BapBoPlaylist", code: -12, userInfo: [NSLocalizedDescriptionKey: "Không tải được Playlist. Hãy kiểm tra Playlist đang để Công khai (Public) hoặc Không công khai (Unlisted)."])
         }
 
         let feed = YouTubeRSSParser().parse(data: data)
         guard !feed.entries.isEmpty else {
-            throw NSError(domain: "BapBoPlaylist", code: -13, userInfo: [NSLocalizedDescriptionKey: "Playlist trống hoặc không công khai."])
+            throw NSError(domain: "BapBoPlaylist", code: -13, userInfo: [NSLocalizedDescriptionKey: "Playlist trống hoặc đang ở chế độ Riêng tư (Private)."])
         }
 
         let title = feed.feedTitle.isEmpty ? "Playlist \(channel.name)" : feed.feedTitle
@@ -422,12 +403,12 @@ enum YouTubeSyncService {
                 channelId: channel.id,
                 channelName: channel.name,
                 title: entry.title,
-                descriptionSnippet: String(entry.description.prefix(240)),
+                descriptionSnippet: entry.description.isEmpty ? nil : String(entry.description.prefix(120)),
                 categories: cats,
                 durationText: entry.isShort ? "SHORTS" : "HD",
                 publishedText: entry.publishedText,
                 status: .approved,
-                isShort: entry.isShort,
+                isShort: false, // Parent explicitly approved this Playlist -> never hide behind Shorts toggle
                 playlistId: cleanId,
                 isManualAdded: true
             )
@@ -435,7 +416,192 @@ enum YouTubeSyncService {
         return FetchedYouTubePlaylist(playlistId: cleanId, title: title, videos: videos)
     }
 
-    // MARK: - Internal Channel & Playlist Scraping Helpers
+    // MARK: - InnerTube JSON API Helpers (Pure JSON, Zero HTML Fragility)
+
+    private static func postInnerTubeBrowse(body: [String: Any]) async -> Any? {
+        guard let url = innerTubeBrowseURL,
+              let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+            return nil
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = jsonData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+        req.setValue("1", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue(innerTubeClientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        req.setValue(consentCookie, forHTTPHeaderField: "Cookie")
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONSerialization.jsonObject(with: data)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func innerTubeContext() -> [String: Any] {
+        [
+            "client": [
+                "clientName": "WEB",
+                "clientVersion": innerTubeClientVersion,
+                "hl": "vi",
+                "gl": "VN"
+            ]
+        ]
+    }
+
+    private static func fetchPlaylistViaInnerTube(playlistId: String, limit: Int) async -> (title: String, items: [ParsedYouTubeVideoItem])? {
+        let browseId = playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
+        let payload: [String: Any] = [
+            "context": innerTubeContext(),
+            "browseId": browseId
+        ]
+        guard let rootJSON = await postInnerTubeBrowse(body: payload) else {
+            return nil
+        }
+
+        let title = extractPlaylistTitle(from: rootJSON) ?? ""
+        var items: [ParsedYouTubeVideoItem] = []
+        var seen = Set<String>()
+        collectPlaylistVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
+
+        if items.count < limit, let token = extractContinuationToken(from: rootJSON) {
+            await appendInnerTubeContinuation(token: token, isPlaylist: true, into: &items, seen: &seen, limit: limit, maxPages: 2)
+        }
+
+        return (title, items)
+    }
+
+    private static func fetchChannelFullCatalog(for channel: ManagedChannel, limit: Int) async -> [ParsedYouTubeVideoItem] {
+        var items: [ParsedYouTubeVideoItem] = []
+        var seen = Set<String>()
+
+        // Tier 1: InnerTube /browse for Channel's /videos tab (+ up to 2 continuation pages = ~90 videos!)
+        let payload: [String: Any] = [
+            "context": innerTubeContext(),
+            "browseId": channel.id,
+            "params": channelVideosTabParams
+        ]
+        if let rootJSON = await postInnerTubeBrowse(body: payload) {
+            collectChannelVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
+            if items.count < limit, let token = extractContinuationToken(from: rootJSON) {
+                await appendInnerTubeContinuation(token: token, isPlaylist: false, into: &items, seen: &seen, limit: limit, maxPages: 2)
+            }
+            if !items.isEmpty {
+                return items
+            }
+        }
+
+        // Tier 2: Desktop HTML /videos page with consent cookie
+        guard let pageURL = channel.videosPageURL,
+              let html = try? await fetchDesktopHTML(from: pageURL),
+              let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) else {
+            return []
+        }
+
+        collectChannelVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
+        if items.count < limit, let token = extractContinuationToken(from: rootJSON) {
+            await appendInnerTubeContinuation(token: token, isPlaylist: false, into: &items, seen: &seen, limit: limit, maxPages: 2)
+        }
+        return items
+    }
+
+    private static func appendInnerTubeContinuation(
+        token: String,
+        isPlaylist: Bool,
+        into results: inout [ParsedYouTubeVideoItem],
+        seen: inout Set<String>,
+        limit: Int,
+        maxPages: Int
+    ) async {
+        var currentToken: String? = token
+        var pagesFetched = 0
+
+        while let tok = currentToken, !tok.isEmpty, results.count < limit, pagesFetched < maxPages {
+            pagesFetched += 1
+            let body: [String: Any] = [
+                "context": innerTubeContext(),
+                "continuation": tok
+            ]
+            guard let pageJSON = await postInnerTubeBrowse(body: body) else { break }
+            let beforeCount = results.count
+            if isPlaylist {
+                collectPlaylistVideoRenderers(from: pageJSON, into: &results, seen: &seen, limit: limit)
+            } else {
+                collectChannelVideoRenderers(from: pageJSON, into: &results, seen: &seen, limit: limit)
+            }
+            if results.count == beforeCount { break }
+            let nextTok = extractContinuationToken(from: pageJSON)
+            currentToken = (nextTok == tok) ? nil : nextTok
+        }
+    }
+
+    private static func mapPlaylistItemsToManagedVideos(
+        _ items: [ParsedYouTubeVideoItem],
+        playlistId: String,
+        channel: ManagedChannel,
+        autoCategorize: Bool
+    ) -> [ManagedVideo] {
+        let now = Date()
+        return items.enumerated().map { idx, item in
+            let cats: [LearningCategory]
+            if autoCategorize {
+                cats = VideoAutoCategorizer.classifyVideo(
+                    title: item.title,
+                    description: item.snippet,
+                    channelName: channel.name,
+                    fallback: channel.category
+                )
+            } else {
+                cats = [channel.category]
+            }
+            // Keep playlist track order cleanly descending by date key
+            let dateKey: String
+            if let d = Calendar.current.date(byAdding: .day, value: -idx, to: now) {
+                dateKey = dateStampFormatter.string(from: d)
+            } else {
+                dateKey = currentDateStamp()
+            }
+            return ManagedVideo(
+                id: item.videoId,
+                channelId: channel.id,
+                channelName: channel.name,
+                title: item.title,
+                descriptionSnippet: item.snippet.isEmpty ? nil : String(item.snippet.prefix(120)),
+                categories: cats,
+                durationText: item.durationText.isEmpty ? "HD" : item.durationText,
+                publishedText: dateKey,
+                status: .approved,
+                isShort: false, // Parent explicitly approved this Playlist -> never hide behind Shorts toggle
+                playlistId: playlistId,
+                isManualAdded: true
+            )
+        }
+    }
+
+    // MARK: - Internal HTML & RSS Helpers
+
+    private static func fetchDesktopHTML(from url: URL) async throws -> String {
+        var req = URLRequest(url: url)
+        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        req.setValue(consentCookie, forHTTPHeaderField: "Cookie")
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "BapBoSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Không thể kết nối tới YouTube."])
+        }
+        return html
+    }
 
     private static func fetchChannelRSSEntries(for channel: ManagedChannel) async -> [ParsedRSSEntry] {
         guard let rssURL = channel.rssURL else { return [] }
@@ -450,28 +616,6 @@ enum YouTubeSyncService {
         }
     }
 
-    private static func fetchChannelVideosPageItems(for channel: ManagedChannel, limit: Int) async -> [ParsedHTMLVideoItem] {
-        guard let pageURL = channel.videosPageURL else { return [] }
-        var req = URLRequest(url: pageURL)
-        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let html = String(data: data, encoding: .utf8),
-                  let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) else {
-                return []
-            }
-            var items: [ParsedHTMLVideoItem] = []
-            var seen = Set<String>()
-            collectChannelVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
-            return items
-        } catch {
-            return []
-        }
-    }
-
     private static func extractPlaylistTitle(from rootJSON: Any) -> String? {
         guard let dict = rootJSON as? [String: Any] else { return nil }
         if let meta = dict["metadata"] as? [String: Any],
@@ -480,28 +624,63 @@ enum YouTubeSyncService {
            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return title.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let header = dict["header"] as? [String: Any],
-           let phr = header["playlistHeaderRenderer"] as? [String: Any],
-           let title = extractText(phr["title"]),
-           !title.isEmpty {
-            return title
+        if let header = dict["header"] as? [String: Any] {
+            if let phr = header["playlistHeaderRenderer"] as? [String: Any],
+               let title = extractText(phr["title"]), !title.isEmpty {
+                return title
+            }
+            if let pgh = header["pageHeaderRenderer"] as? [String: Any],
+               let title = pgh["pageTitle"] as? String, !title.isEmpty {
+                return title.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return nil
+    }
+
+    private static func extractContinuationToken(from node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let cir = dict["continuationItemRenderer"] as? [String: Any],
+               let endpoint = cir["continuationEndpoint"] as? [String: Any],
+               let cmd = endpoint["continuationCommand"] as? [String: Any],
+               let token = cmd["token"] as? String,
+               !token.isEmpty {
+                return token
+            }
+            for value in dict.values {
+                if let found = extractContinuationToken(from: value) {
+                    return found
+                }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                if let found = extractContinuationToken(from: element) {
+                    return found
+                }
+            }
         }
         return nil
     }
 
     private static func collectPlaylistVideoRenderers(
         from node: Any,
-        into results: inout [ParsedHTMLVideoItem],
+        into results: inout [ParsedYouTubeVideoItem],
         seen: inout Set<String>,
         limit: Int
     ) {
         guard results.count < limit else { return }
         if let dict = node as? [String: Any] {
-            if let r = dict["playlistVideoRenderer"] as? [String: Any] {
+            if let r = (dict["playlistVideoRenderer"] as? [String: Any])
+                ?? (dict["playlistPanelVideoRenderer"] as? [String: Any]) {
                 if let item = parseVideoRendererDict(r), !seen.contains(item.videoId) {
                     seen.insert(item.videoId)
                     results.append(item)
                 }
+                return
+            }
+            if let lockup = dict["lockupViewModel"] as? [String: Any],
+               let item = parseLockupViewModel(lockup), !seen.contains(item.videoId) {
+                seen.insert(item.videoId)
+                results.append(item)
                 return
             }
             for value in dict.values {
@@ -518,17 +697,25 @@ enum YouTubeSyncService {
 
     private static func collectChannelVideoRenderers(
         from node: Any,
-        into results: inout [ParsedHTMLVideoItem],
+        into results: inout [ParsedYouTubeVideoItem],
         seen: inout Set<String>,
         limit: Int
     ) {
         guard results.count < limit else { return }
         if let dict = node as? [String: Any] {
-            if let r = (dict["videoRenderer"] as? [String: Any]) ?? (dict["gridVideoRenderer"] as? [String: Any]) {
+            if let r = (dict["videoRenderer"] as? [String: Any])
+                ?? (dict["gridVideoRenderer"] as? [String: Any])
+                ?? (dict["compactVideoRenderer"] as? [String: Any]) {
                 if let item = parseVideoRendererDict(r), !seen.contains(item.videoId) {
                     seen.insert(item.videoId)
                     results.append(item)
                 }
+                return
+            }
+            if let lockup = dict["lockupViewModel"] as? [String: Any],
+               let item = parseLockupViewModel(lockup), !seen.contains(item.videoId) {
+                seen.insert(item.videoId)
+                results.append(item)
                 return
             }
             for value in dict.values {
@@ -543,7 +730,7 @@ enum YouTubeSyncService {
         }
     }
 
-    private static func parseVideoRendererDict(_ r: [String: Any]) -> ParsedHTMLVideoItem? {
+    private static func parseVideoRendererDict(_ r: [String: Any]) -> ParsedYouTubeVideoItem? {
         guard let vid = r["videoId"] as? String, YouTubeValidator.isValidVideoID(vid) else {
             return nil
         }
@@ -552,23 +739,71 @@ enum YouTubeSyncService {
         }
         let duration = extractText(r["lengthText"]) ?? ""
         let snippet = extractText(r["descriptionSnippet"]) ?? ""
-        let isShortDuration = looksLikeShortDuration(duration)
-        let isShortMeta = YouTubeValidator.looksLikeShortMetadata(title: title, description: snippet)
-        return ParsedHTMLVideoItem(
+
+        var explicitShort = YouTubeValidator.looksLikeShortMetadata(title: title, description: snippet)
+        if let nav = r["navigationEndpoint"] as? [String: Any], nav["reelWatchEndpoint"] != nil {
+            explicitShort = true
+        }
+        if let overlays = r["thumbnailOverlays"] as? [[String: Any]] {
+            for ov in overlays {
+                if let ts = ov["thumbnailOverlayTimeStatusRenderer"] as? [String: Any],
+                   let style = ts["style"] as? String,
+                   style.uppercased() == "SHORTS" {
+                    explicitShort = true
+                }
+            }
+        }
+
+        return ParsedYouTubeVideoItem(
             videoId: vid,
             title: title,
             durationText: duration,
             snippet: snippet,
-            isShort: isShortMeta || isShortDuration
+            isShort: explicitShort
         )
     }
 
-    private static func looksLikeShortDuration(_ text: String) -> Bool {
-        let parts = text.split(separator: ":").compactMap { Int($0) }
-        if parts.count == 2 && parts[0] == 0 && parts[1] > 0 && parts[1] <= 59 {
-            return true
+    private static func parseLockupViewModel(_ vm: [String: Any]) -> ParsedYouTubeVideoItem? {
+        guard let vid = vm["contentId"] as? String, YouTubeValidator.isValidVideoID(vid) else {
+            return nil
         }
-        return false
+        let meta = (vm["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
+        let titleObj = meta?["title"] as? [String: Any]
+        let title = (titleObj?["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty else { return nil }
+
+        let duration = findBadgeDurationText(in: vm["contentImage"]) ?? ""
+        let isShort = YouTubeValidator.looksLikeShortMetadata(title: title, description: nil)
+            || duration.uppercased() == "SHORTS"
+        return ParsedYouTubeVideoItem(
+            videoId: vid,
+            title: title,
+            durationText: duration,
+            snippet: "",
+            isShort: isShort
+        )
+    }
+
+    private static func findBadgeDurationText(in node: Any?) -> String? {
+        guard let node = node else { return nil }
+        if let dict = node as? [String: Any] {
+            if let badge = dict["thumbnailBadgeViewModel"] as? [String: Any],
+               let txt = badge["text"] as? String, !txt.isEmpty {
+                return txt
+            }
+            for value in dict.values {
+                if let found = findBadgeDurationText(in: value) {
+                    return found
+                }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                if let found = findBadgeDurationText(in: element) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     private static let dateStampFormatter: DateFormatter = {
@@ -696,6 +931,9 @@ enum YouTubeSyncService {
         guard let dict = obj as? [String: Any] else { return nil }
         if let simple = dict["simpleText"] as? String {
             return simple.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let content = dict["content"] as? String {
+            return content.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let runs = dict["runs"] as? [[String: Any]] {
             let joined = runs.compactMap { $0["text"] as? String }.joined()

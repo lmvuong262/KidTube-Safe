@@ -398,45 +398,58 @@ final class KidsTubeStore: ObservableObject {
         }
     }
 
+    func videoMatchesChannelForKids(_ vid: ManagedVideo, channel: ManagedChannel) -> Bool {
+        guard vid.status == .approved else { return false }
+
+        // Strict Playlist Mode: show ALL approved videos belonging to this channel's playlist(s)
+        // (never hidden by Shorts toggle, and supports playlists containing videos from collaborator channels!)
+        if channel.isRestrictedToPlaylists {
+            let inSet = channel.allowedPlaylistVideoIDSet.contains(vid.id)
+            let tagged = (vid.channelId == channel.id) && (vid.playlistId.map { pid in
+                channel.playlists.contains(where: { $0.id == pid })
+            } ?? false)
+            return inSet || tagged
+        }
+
+        guard vid.channelId == channel.id else { return false }
+
+        // Manual-only channel without playlists: always show manually added videos
+        if channel.moderationMode == .modeCManual {
+            return vid.isManualAdded == true
+        }
+
+        // Default Mode (.modeAAuto) & Queue Mode (.modeBPending): show all approved videos (respect Shorts filter unless manually added)
+        if !allowShorts && vid.isShortVideo && vid.isManualAdded != true {
+            return false
+        }
+        return true
+    }
+
     var approvedVideosForActiveChild: [ManagedVideo] {
-        let allowedChannelsById = Dictionary(uniqueKeysWithValues: approvedChannelsForActiveChild.map { ($0.id, $0) })
+        let activeChannels = approvedChannelsForActiveChild
+        let channelsById = Dictionary(uniqueKeysWithValues: activeChannels.map { ($0.id, $0) })
+        let playlistRestrictedChannels = activeChannels.filter { $0.isRestrictedToPlaylists }
+
         return videos.filter { vid in
-            guard vid.status == .approved, let ch = allowedChannelsById[vid.channelId] else { return false }
-            if !allowShorts && vid.isShortVideo { return false }
+            guard vid.status == .approved else { return false }
 
-            // Strict Playlist Rule: when playlist(s) are active on this channel, ONLY show videos in those playlist(s)
-            if ch.isRestrictedToPlaylists {
-                let inPlaylistVideoIDs = ch.allowedPlaylistVideoIDSet.contains(vid.id)
-                let hasMatchingPlaylistTag = vid.playlistId.map { pid in
-                    ch.playlists.contains(where: { $0.id == pid })
-                } ?? false
-                return inPlaylistVideoIDs || hasMatchingPlaylistTag
+            // Direct channel match
+            if let ch = channelsById[vid.channelId], videoMatchesChannelForKids(vid, channel: ch) {
+                return true
             }
 
-            // Manual-only channel without playlists: only show manually added videos
-            if ch.moderationMode == .modeCManual {
-                return vid.isManualAdded == true
+            // Compilation playlist match: video appears in another active channel's approved playlist
+            for plCh in playlistRestrictedChannels where plCh.id != vid.channelId {
+                if plCh.allowedPlaylistVideoIDSet.contains(vid.id) {
+                    return true
+                }
             }
-
-            // Default Mode (.modeAAuto) & Queue Mode (.modeBPending): show all approved videos of the channel
-            return true
+            return false
         }
     }
 
     func visibleVideoCount(for channel: ManagedChannel) -> Int {
-        videos.filter { vid in
-            guard vid.channelId == channel.id && vid.status == .approved else { return false }
-            if !allowShorts && vid.isShortVideo { return false }
-            if channel.isRestrictedToPlaylists {
-                let inSet = channel.allowedPlaylistVideoIDSet.contains(vid.id)
-                let tagged = vid.playlistId.map { pid in channel.playlists.contains(where: { $0.id == pid }) } ?? false
-                return inSet || tagged
-            }
-            if channel.moderationMode == .modeCManual {
-                return vid.isManualAdded == true
-            }
-            return true
-        }.count
+        videos.filter { videoMatchesChannelForKids($0, channel: channel) }.count
     }
 
     var totalShortsCount: Int {
@@ -472,8 +485,11 @@ final class KidsTubeStore: ObservableObject {
 
     var filteredKidsVideos: [ManagedVideo] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let selectedCh = selectedChannelId.flatMap { id in channels.first(where: { $0.id == id }) }
         return approvedVideosForActiveChild.filter { vid in
-            if let chId = selectedChannelId, vid.channelId != chId { return false }
+            if let selCh = selectedCh {
+                if !videoMatchesChannelForKids(vid, channel: selCh) { return false }
+            }
             if selectedCategory != .all, !vid.categories.contains(selectedCategory) { return false }
             if !q.isEmpty {
                 let hitTitle = vid.title.lowercased().contains(q)
@@ -1175,7 +1191,7 @@ final class KidsTubeStore: ObservableObject {
                 playlistId: playlistId,
                 for: targetChannel,
                 autoCategorize: autoCategorizeEnabled,
-                limit: 80
+                limit: 150
             )
             let cleanCustom = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalTitle = cleanCustom.isEmpty ? fetched.title : cleanCustom
@@ -1277,7 +1293,7 @@ final class KidsTubeStore: ObservableObject {
                         playlistId: pl.id,
                         for: channel,
                         autoCategorize: autoCategorizeEnabled,
-                        limit: 80
+                        limit: 150
                     ) {
                         updatedPlaylists[pIdx].videoIDs = fetched.videos.map { $0.id }
                         if updatedPlaylists[pIdx].title.isEmpty {
@@ -1308,7 +1324,7 @@ final class KidsTubeStore: ObservableObject {
                     for: channel,
                     defaultStatus: defaultVidStatus,
                     autoCategorize: autoCategorizeEnabled,
-                    limit: 45
+                    limit: 80
                 )
                 let newlyAdded = mergeVideos(fetched)
                 if let idx = channels.firstIndex(where: { $0.id == channel.id }) {
@@ -1360,7 +1376,7 @@ final class KidsTubeStore: ObservableObject {
                                     playlistId: pl.id,
                                     for: ch,
                                     autoCategorize: shouldAutoCategorize,
-                                    limit: 80
+                                    limit: 150
                                 ) {
                                     updatedPls[pIdx].videoIDs = res.videos.map { $0.id }
                                     updatedPls[pIdx].lastSyncedAt = Date()
@@ -1374,7 +1390,7 @@ final class KidsTubeStore: ObservableObject {
                                 for: ch,
                                 defaultStatus: status,
                                 autoCategorize: shouldAutoCategorize,
-                                limit: 35
+                                limit: 65
                             ) else {
                                 return nil
                             }
@@ -1422,20 +1438,24 @@ final class KidsTubeStore: ObservableObject {
         var brandNew: [ManagedVideo] = []
         for item in incoming {
             if let existingIdx = existingIndexById[item.id] {
-                // Backfill real duration text if previously placeholder "HD"
-                if videos[existingIdx].durationText == "HD" && item.durationText != "HD" && !item.durationText.isEmpty {
+                // Update duration if we fetched a real timestamp
+                if !item.durationText.isEmpty && item.durationText != "HD" {
                     videos[existingIdx].durationText = item.durationText
                 }
-                if item.isShort == true && videos[existingIdx].isShort != true {
+                // Clear stale false-positive Shorts flags from older builds
+                if item.isShort == false && videos[existingIdx].isShort == true {
+                    videos[existingIdx].isShort = false
+                } else if item.isShort == true && videos[existingIdx].isShort != true {
                     videos[existingIdx].isShort = true
-                    if videos[existingIdx].durationText == "HD" {
-                        videos[existingIdx].durationText = "SHORTS"
-                    }
                 }
                 if let pid = item.playlistId {
                     videos[existingIdx].playlistId = pid
-                    if forcePlaylistApproval && videos[existingIdx].status == .pending {
+                    videos[existingIdx].isManualAdded = true
+                    if forcePlaylistApproval {
+                        videos[existingIdx].channelId = item.channelId
+                        videos[existingIdx].channelName = item.channelName
                         videos[existingIdx].status = .approved
+                        videos[existingIdx].isShort = false
                     }
                 }
             } else {

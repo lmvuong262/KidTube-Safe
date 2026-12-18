@@ -1099,8 +1099,9 @@ private struct ChannelReorderSheet: View {
 private struct ParentVideosManagerView: View {
     @ObservedObject var store: KidsTubeStore
     @State private var statusFilter: VideoApprovalStatus = .approved
+    @State private var filterChannelId: String? = nil
     @State private var showManualAdd = false
-    @State private var manualAddType: Int = 0 // 0 = 1 Video, 1 = Playlist
+    @State private var manualAddType: Int = 1 // Default to Playlist option for quick adding
     @State private var manualVideoInput = ""
     @State private var manualVideoTitle = ""
     @State private var manualVideoChannelId = ""
@@ -1113,7 +1114,17 @@ private struct ParentVideosManagerView: View {
     }
 
     private var filteredVideos: [ManagedVideo] {
-        store.videos.filter { $0.status == statusFilter }
+        let selectedCh = filterChannelId.flatMap { cid in store.channels.first(where: { $0.id == cid }) }
+        return store.videos.filter { vid in
+            guard vid.status == statusFilter else { return false }
+            if let ch = selectedCh {
+                if ch.isRestrictedToPlaylists && statusFilter == .approved {
+                    return store.videoMatchesChannelForKids(vid, channel: ch)
+                }
+                return vid.channelId == ch.id
+            }
+            return true
+        }
     }
 
     var body: some View {
@@ -1159,11 +1170,55 @@ private struct ParentVideosManagerView: View {
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Filter Pills + Quick Visual Action Icons
+                // Channel Filter Strip (inspect any channel's full video/playlist list)
+                if !store.channels.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            Button {
+                                filterChannelId = nil
+                            } label: {
+                                Text(store.language == .vi ? "Tất cả kênh" : "All Channels")
+                                    .font(.system(.caption2, design: .rounded).weight(.bold))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(filterChannelId == nil ? accent : Color(uiColor: .systemBackground))
+                                    .foregroundStyle(filterChannelId == nil ? .white : .primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(store.channels) { ch in
+                                let active = filterChannelId == ch.id
+                                Button {
+                                    filterChannelId = active ? nil : ch.id
+                                    manualVideoChannelId = ch.id
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(ch.name)
+                                            .lineLimit(1)
+                                        Text("(\(store.visibleVideoCount(for: ch)))")
+                                            .opacity(0.8)
+                                    }
+                                    .font(.system(.caption2, design: .rounded).weight(.bold))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(active ? accent : Color(uiColor: .systemBackground))
+                                    .foregroundStyle(active ? .white : .primary)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                // Filter Pills + Live Counts
                 HStack(spacing: 8) {
+                    let approvedCnt = store.videos.filter { $0.status == .approved }.count
+                    let blockedCnt = store.videos.filter { $0.status == .blocked }.count
                     statusPill(.pending, label: "\(store.language == .vi ? "Chờ" : "Queue") (\(store.pendingVideos.count))")
-                    statusPill(.approved, label: store.language == .vi ? "Duyệt" : "OK")
-                    statusPill(.blocked, label: store.language == .vi ? "Chặn" : "Block")
+                    statusPill(.approved, label: "\(store.language == .vi ? "Duyệt" : "OK") (\(approvedCnt))")
+                    statusPill(.blocked, label: "\(store.language == .vi ? "Chặn" : "Block") (\(blockedCnt))")
                 }
 
                 HStack(spacing: 8) {
@@ -1410,7 +1465,7 @@ private struct ParentVideosManagerView: View {
                     .padding(.vertical, 44)
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(filteredVideos.prefix(45)) { vid in
+                        ForEach(filteredVideos) { vid in
                             HStack(spacing: 10) {
                                 Color(uiColor: .secondarySystemFill)
                                     .frame(width: 92, height: 52)

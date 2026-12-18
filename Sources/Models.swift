@@ -326,7 +326,7 @@ struct ManagedChannel: Identifiable, Codable, Equatable, Sendable {
 
 struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
     let id: String // 11-char YouTube Video ID
-    let channelId: String
+    var channelId: String
     var channelName: String
     var title: String
     var descriptionSnippet: String?
@@ -471,11 +471,24 @@ enum YouTubeValidator {
         return trimmed.unicodeScalars.allSatisfy { allowedChars.contains($0) }
     }
 
+    /// Extracts the first http/https URL even if the pasted string contains surrounding title text.
+    private static func extractFirstURL(from input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = URL(string: trimmed), direct.host != nil {
+            return direct
+        }
+        if let range = trimmed.range(of: #"https?://[^\s<>"']+"#, options: .regularExpression) {
+            let candidate = String(trimmed[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,);]"))
+            return URL(string: candidate)
+        }
+        return nil
+    }
+
     static func extractVideoID(from input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isValidVideoID(trimmed) { return trimmed }
 
-        guard let url = URL(string: trimmed), let host = url.host?.lowercased() else { return nil }
+        guard let url = extractFirstURL(from: trimmed), let host = url.host?.lowercased() else { return nil }
         guard host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com") else {
             return nil
         }
@@ -523,7 +536,9 @@ enum YouTubeValidator {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isValidPlaylistID(trimmed) { return trimmed }
 
-        if let url = URL(string: trimmed), let host = url.host?.lowercased(),
+        // 1. Parse URL query `?list=...` (even if pasted with surrounding text)
+        if let url = extractFirstURL(from: trimmed),
+           let host = url.host?.lowercased(),
            (host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com")),
            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
            let list = items.first(where: { $0.name == "list" })?.value {
@@ -534,7 +549,19 @@ enum YouTubeValidator {
             }
         }
 
-        if let range = trimmed.range(of: #"(?:PL|OLAK5uy_|UU|FL|RD|EL)[a-zA-Z0-9_-]{10,56}"#, options: .regularExpression) {
+        // 2. Regex fallback for `list=...` query fragment anywhere in string
+        if let listRange = trimmed.range(of: #"[?&]list=([a-zA-Z0-9_-]{10,64})"#, options: .regularExpression) {
+            let fragment = String(trimmed[listRange])
+            if let eq = fragment.firstIndex(of: "=") {
+                let candidate = String(fragment[fragment.index(after: eq)...])
+                if candidate.count >= 10, candidate.count <= 64 {
+                    return candidate
+                }
+            }
+        }
+
+        // 3. Bare playlist ID pattern inside text
+        if let range = trimmed.range(of: #"(?:PL|OLAK5uy_|UU|FL|RD|EL|EC|PU|CL)[a-zA-Z0-9_-]{10,56}"#, options: .regularExpression) {
             return String(trimmed[range])
         }
         return nil
@@ -547,8 +574,8 @@ enum YouTubeValidator {
 
     static func looksLikeShortMetadata(title: String, description: String? = nil) -> Bool {
         let combined = "\(title) \(description ?? "")".lowercased()
-        let markers = ["#shorts", "#short", "#youtubeshorts", "(shorts)", "[shorts]", " yt shorts"]
-        return markers.contains { combined.contains($0) }
+        let markers = ["#shorts", "#short ", "#youtubeshorts", "(shorts)", "[shorts]", " yt shorts"]
+        return markers.contains { combined.contains($0) } || combined.hasSuffix("#short")
     }
 }
 
