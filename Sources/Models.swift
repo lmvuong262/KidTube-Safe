@@ -203,23 +203,23 @@ enum ChannelStatus: String, Codable, CaseIterable, Sendable {
 }
 
 enum ChannelModerationMode: String, Codable, CaseIterable, Sendable {
-    case modeAAuto      // Tự động duyệt & hiển thị video mới khi làm mới
+    case modeAAuto      // Mặc định: Tự động hiển thị tất cả video của kênh
     case modeBPending   // Đưa video mới vào danh sách chờ phụ huynh duyệt
-    case modeCManual    // Chỉ phát video phụ huynh thêm thủ công
+    case modeCManual    // Chỉ phát video / playlist phụ huynh thêm thủ công
 
     func title(lang: AppLanguage) -> String {
         switch self {
-        case .modeAAuto: return lang == .vi ? "Chế độ A: Tự hiện video mới" : "Mode A: Auto-publish new videos"
-        case .modeBPending: return lang == .vi ? "Chế độ B: Chờ phụ huynh duyệt" : "Mode B: Parent approval queue"
-        case .modeCManual: return lang == .vi ? "Chế độ C: Chỉ video chọn thủ công" : "Mode C: Manual videos only"
+        case .modeAAuto: return lang == .vi ? "Mặc định: Tự hiện tất cả video" : "Default: Show all channel videos"
+        case .modeBPending: return lang == .vi ? "Chờ phụ huynh duyệt video mới" : "Approval queue for new videos"
+        case .modeCManual: return lang == .vi ? "Chỉ video thêm thủ công" : "Manual videos only"
         }
     }
 
     func shortTag(lang: AppLanguage) -> String {
         switch self {
-        case .modeAAuto: return lang == .vi ? "Tự duyệt (A)" : "Auto (A)"
-        case .modeBPending: return lang == .vi ? "Chờ duyệt (B)" : "Queue (B)"
-        case .modeCManual: return lang == .vi ? "Thủ công (C)" : "Manual (C)"
+        case .modeAAuto: return lang == .vi ? "Tất cả video" : "All Videos"
+        case .modeBPending: return lang == .vi ? "Chờ duyệt" : "Queue"
+        case .modeCManual: return lang == .vi ? "Thủ công" : "Manual"
         }
     }
 }
@@ -261,6 +261,7 @@ struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
     var isPaused: Bool
     var watchedSecondsToday: Int
     var watchedDateStamp: String
+    var lastTimeResetAt: Date? = nil
     var favoriteVideoIDs: [String]
 
     static let avatarOptions: [(symbol: String, hex: String)] = [
@@ -271,6 +272,14 @@ struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
         ("sparkles", "7C3AED"),
         ("leaf.fill", "0D9488")
     ]
+}
+
+struct ManagedPlaylist: Identifiable, Codable, Equatable, Sendable {
+    let id: String // YouTube Playlist ID (e.g., PL..., OLAK..., UU...)
+    var title: String
+    var urlString: String
+    var videoIDs: [String]
+    var lastSyncedAt: Date? = nil
 }
 
 struct ManagedChannel: Identifiable, Codable, Equatable, Sendable {
@@ -285,11 +294,33 @@ struct ManagedChannel: Identifiable, Codable, Equatable, Sendable {
     var moderationMode: ChannelModerationMode
     var allowedChildIDs: [String]
     var lastSyncedAt: Date?
+    var approvedPlaylists: [ManagedPlaylist]? = nil
+    var restrictToPlaylists: Bool? = nil
+
+    var playlists: [ManagedPlaylist] {
+        approvedPlaylists ?? []
+    }
+
+    /// True whenever parent added Playlist(s) and playlist-only filtering is active for this channel.
+    var isRestrictedToPlaylists: Bool {
+        guard !playlists.isEmpty else { return false }
+        return restrictToPlaylists ?? true
+    }
+
+    var allowedPlaylistVideoIDSet: Set<String> {
+        Set(playlists.flatMap { $0.videoIDs })
+    }
 
     var rssURL: URL? {
         let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         return URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(clean)")
+    }
+
+    var videosPageURL: URL? {
+        let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return URL(string: "https://www.youtube.com/channel/\(clean)/videos")
     }
 }
 
@@ -303,7 +334,9 @@ struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
     var durationText: String
     var publishedText: String
     var status: VideoApprovalStatus
-    var isShort: Bool?
+    var isShort: Bool? = nil
+    var playlistId: String? = nil
+    var isManualAdded: Bool? = nil
 
     var primaryCategory: LearningCategory {
         categories.first ?? .science
@@ -355,13 +388,22 @@ struct FamilyBackupPayload: Codable, Sendable {
     var language: AppLanguage
     var biometricEnabled: Bool
     var defaultModerationMode: ChannelModerationMode
-    var autoRefreshEnabled: Bool?
-    var autoRefreshIntervalMinutes: Int?
-    var autoCategorizeEnabled: Bool?
-    var allowShorts: Bool?
-    var festiveTheme: FestiveTheme?
-    var themeEffectsEnabled: Bool?
-    var lastGlobalSyncAt: Date?
+    var autoRefreshEnabled: Bool? = nil
+    var autoRefreshIntervalMinutes: Int? = nil
+    var autoCategorizeEnabled: Bool? = nil
+    var allowShorts: Bool? = nil
+    var festiveTheme: FestiveTheme? = nil
+    var themeEffectsEnabled: Bool? = nil
+    var lastGlobalSyncAt: Date? = nil
+    var syncRevision: Int? = nil
+    var settingsRevision: Int? = nil
+    var settingsUpdatedAt: Date? = nil
+    var activityRevision: Int? = nil
+    var activityUpdatedAt: Date? = nil
+    var lastModifiedAt: Date? = nil
+    var lastModifiedByDevice: String? = nil
+    var syncedPinHashV2: String? = nil
+    var syncedPinSalt: String? = nil
 }
 
 // MARK: - Curated Starter Educational Catalog
@@ -454,6 +496,35 @@ enum YouTubeValidator {
         if let range = trimmed.range(of: #"UC[a-zA-Z0-9_-]{18,30}"#, options: .regularExpression) {
             let candidate = String(trimmed[range])
             if isValidChannelID(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    static func isValidPlaylistID(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 12, trimmed.count <= 64 else { return false }
+        guard trimmed.unicodeScalars.allSatisfy({ allowedChars.contains($0) }) else { return false }
+        let prefixes = ["PL", "UU", "LL", "FL", "OLAK", "RD", "EC", "EL", "PU", "CL"]
+        return prefixes.contains { trimmed.hasPrefix($0) }
+    }
+
+    static func extractPlaylistID(from input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isValidPlaylistID(trimmed) { return trimmed }
+
+        if let url = URL(string: trimmed), let host = url.host?.lowercased(),
+           (host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com")),
+           let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+           let list = items.first(where: { $0.name == "list" })?.value {
+            let cleanList = list.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanList.count >= 10, cleanList.count <= 64,
+               cleanList.unicodeScalars.allSatisfy({ allowedChars.contains($0) }) {
+                return cleanList
+            }
+        }
+
+        if let range = trimmed.range(of: #"(?:PL|OLAK5uy_|UU|FL|RD|EL)[a-zA-Z0-9_-]{10,56}"#, options: .regularExpression) {
+            return String(trimmed[range])
         }
         return nil
     }

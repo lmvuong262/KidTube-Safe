@@ -847,8 +847,8 @@ struct KidsTubeRootView: View {
                                         .lineLimit(1)
 
                                     HStack(spacing: 6) {
-                                        Image(systemName: ch.category.iconName)
-                                            .foregroundStyle(ch.category.accentColor)
+                                        Image(systemName: ch.isRestrictedToPlaylists ? "list.bullet.rectangle" : ch.category.iconName)
+                                            .foregroundStyle(ch.isRestrictedToPlaylists ? Color.purple : ch.category.accentColor)
                                         Text("\(vidCount)")
                                             .font(.system(.caption, design: .rounded).weight(.bold))
                                     }

@@ -43,6 +43,25 @@ final class KidsTubeStore: ObservableObject {
     @Published var toastMessage: String? = nil
     @Published var toastIsError: Bool = false
 
+    // Automatic Multi-Device Family Sync State (Forwarded to @Published for instant SwiftUI updates)
+    let familySync = FamilySyncCoordinator()
+    @Published var syncConfig: FamilySyncConfiguration = FamilySyncConfiguration.defaultConfig()
+    @Published var settingsRevision: Int = 0
+    @Published var settingsUpdatedAt: Date = Date.distantPast
+    @Published var activityRevision: Int = 0
+    @Published var activityUpdatedAt: Date = Date.distantPast
+    @Published var lastModifiedByDevice: String = UIDevice.current.name
+    @Published var syncHealthState: SyncHealthState = .idle
+    @Published var syncConnectedWiFiPeers: [String] = []
+    @Published var syncLastSyncedAt: Date? = nil
+    @Published var syncLastRemoteDeviceName: String = ""
+    @Published var syncRecentLogs: [SyncLogEntry] = []
+
+    var syncRevision: Int { settingsRevision }
+
+    private var syncCancellables = Set<AnyCancellable>()
+    private var isApplyingRemoteSync: Bool = false
+
     private let storeFileURL: URL
     private let legacyStoreFileURL: URL
     private let persistenceQueue = DispatchQueue(label: "com.minhvuongtech.bapbotv.persistence", qos: .utility)
@@ -73,6 +92,7 @@ final class KidsTubeStore: ObservableObject {
         loadFromDisk()
         refreshDailyCountersIfNeeded()
         evaluateScreenTimeLock()
+        bindFamilySync()
         startTimers()
     }
 
@@ -82,9 +102,265 @@ final class KidsTubeStore: ObservableObject {
 
     func setAppActive(_ active: Bool) {
         isAppActive = active
+        familySync.setAppActive(active)
         if !active {
             flushSaveNow()
         }
+    }
+
+    private func bindFamilySync() {
+        syncConfig = familySync.config
+
+        familySync.provideCurrentSnapshot = { [weak self] in
+            guard let self = self else {
+                let fallback = FamilyBackupPayload(
+                    version: 3, children: [], activeChildId: "", channels: [], videos: [], history: [],
+                    themeMode: .system, language: .vi, biometricEnabled: true, defaultModerationMode: .modeAAuto
+                )
+                return FamilySyncSnapshot(
+                    payload: fallback,
+                    settingsRevision: 0,
+                    settingsUpdatedAt: Date.distantPast,
+                    activityRevision: 0,
+                    activityUpdatedAt: Date.distantPast
+                )
+            }
+            return FamilySyncSnapshot(
+                payload: self.makeBackupPayload(),
+                settingsRevision: self.settingsRevision,
+                settingsUpdatedAt: self.settingsUpdatedAt,
+                activityRevision: self.activityRevision,
+                activityUpdatedAt: self.activityUpdatedAt
+            )
+        }
+
+        familySync.onReceiveRemotePayload = { [weak self] payload, deviceName, sourceLabel in
+            self?.applyRemoteSyncedPayload(
+                payload,
+                remoteDeviceName: deviceName,
+                sourceLabel: sourceLabel
+            ) ?? false
+        }
+
+        familySync.$config
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] cfg in self?.syncConfig = cfg }
+            .store(in: &syncCancellables)
+
+        familySync.$healthState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in self?.syncHealthState = state }
+            .store(in: &syncCancellables)
+
+        familySync.$connectedWiFiPeers
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] peers in self?.syncConnectedWiFiPeers = peers }
+            .store(in: &syncCancellables)
+
+        familySync.$lastSyncedAt
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] dt in self?.syncLastSyncedAt = dt }
+            .store(in: &syncCancellables)
+
+        familySync.$lastRemoteDeviceName
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] name in self?.syncLastRemoteDeviceName = name }
+            .store(in: &syncCancellables)
+
+        familySync.$recentLogs
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] logs in self?.syncRecentLogs = logs }
+            .store(in: &syncCancellables)
+    }
+
+    func updateSyncConfig(_ updated: FamilySyncConfiguration) {
+        syncConfig = updated
+        familySync.updateConfig(updated)
+    }
+
+    func notifyParentalPINChanged() {
+        saveToDisk()
+    }
+
+    var syncLastSyncedLabel: String {
+        guard let dt = syncLastSyncedAt else {
+            return language == .vi ? "Chưa đồng bộ" : "Not synced yet"
+        }
+        let sec = Int(Date().timeIntervalSince(dt))
+        if sec < 45 {
+            return language == .vi ? "Vừa xong" : "Just now"
+        } else if sec < 3600 {
+            let m = sec / 60
+            return language == .vi ? "\(m) phút trước" : "\(m)m ago"
+        } else {
+            let h = sec / 3600
+            return language == .vi ? "\(h) giờ trước" : "\(h)h ago"
+        }
+    }
+
+    func triggerManualFamilySync() {
+        Task {
+            await familySync.syncNow(pushIfNewer: true)
+        }
+    }
+
+    func exportSmartSyncCode() -> String? {
+        familySync.exportPairingInviteCode(includeSnapshot: makeBackupPayload())
+    }
+
+    @discardableResult
+    private func applyRemoteSyncedPayload(
+        _ incoming: FamilyBackupPayload,
+        remoteDeviceName: String,
+        sourceLabel: String
+    ) -> Bool {
+        guard !incoming.children.isEmpty else { return false }
+        isApplyingRemoteSync = true
+        defer { isApplyingRemoteSync = false }
+
+        let remoteSettingsRev = incoming.settingsRevision ?? incoming.syncRevision ?? 0
+        let remoteSettingsAt = incoming.settingsUpdatedAt ?? incoming.lastModifiedAt ?? Date.distantPast
+        let remoteActivityRev = incoming.activityRevision ?? 0
+        let remoteActivityAt = incoming.activityUpdatedAt ?? incoming.lastModifiedAt ?? Date.distantPast
+
+        let shouldApplySettings = remoteSettingsRev > settingsRevision
+            || (remoteSettingsRev == settingsRevision && remoteSettingsAt > settingsUpdatedAt.addingTimeInterval(1.0))
+
+        var didMutateAny = false
+        let previousLocalChildId = activeChildId
+        let previousTheme = festiveTheme
+
+        // 1. Always merge Watch History (latest timestamp per child+video)
+        var histMap = Dictionary(uniqueKeysWithValues: history.map { ($0.id, $0) })
+        var histChanged = false
+        for entry in incoming.history {
+            if let existing = histMap[entry.id] {
+                if entry.lastWatchedAt > existing.lastWatchedAt || entry.watchedSeconds > existing.watchedSeconds {
+                    var mergedEntry = entry.lastWatchedAt >= existing.lastWatchedAt ? entry : existing
+                    mergedEntry.watchedSeconds = max(existing.watchedSeconds, entry.watchedSeconds)
+                    histMap[entry.id] = mergedEntry
+                    histChanged = true
+                }
+            } else {
+                histMap[entry.id] = entry
+                histChanged = true
+            }
+        }
+        if histChanged {
+            self.history = Array(histMap.values.sorted { $0.lastWatchedAt > $1.lastWatchedAt }.prefix(120))
+            didMutateAny = true
+        }
+
+        // 2. Apply Settings / Channels / Videos / Profiles ONLY if remote settings revision is newer
+        if shouldApplySettings {
+            let localChildMap = Dictionary(uniqueKeysWithValues: children.map { ($0.id, $0) })
+            var mergedChildren: [ChildProfile] = []
+            for var remoteChild in incoming.children {
+                if let localChild = localChildMap[remoteChild.id] {
+                    if localChild.watchedDateStamp == remoteChild.watchedDateStamp {
+                        let remoteReset = remoteChild.lastTimeResetAt ?? .distantPast
+                        let localReset = localChild.lastTimeResetAt ?? .distantPast
+                        if remoteReset <= localReset {
+                            remoteChild.watchedSecondsToday = max(localChild.watchedSecondsToday, remoteChild.watchedSecondsToday)
+                        }
+                    }
+                    // Union favorites if activity on local was newer than remote settings
+                    if activityUpdatedAt > remoteSettingsAt {
+                        var favs = remoteChild.favoriteVideoIDs
+                        for fid in localChild.favoriteVideoIDs where !favs.contains(fid) {
+                            favs.append(fid)
+                        }
+                        remoteChild.favoriteVideoIDs = favs
+                    }
+                }
+                mergedChildren.append(remoteChild)
+            }
+
+            self.children = mergedChildren
+            self.activeChildId = mergedChildren.contains(where: { $0.id == previousLocalChildId })
+                ? previousLocalChildId
+                : incoming.activeChildId
+            self.channels = incoming.channels
+            self.videos = incoming.videos
+            self.themeMode = incoming.themeMode
+            self.language = incoming.language
+            self.biometricEnabled = incoming.biometricEnabled
+            self.defaultModerationMode = incoming.defaultModerationMode
+            self.autoRefreshEnabled = incoming.autoRefreshEnabled ?? true
+            self.autoRefreshIntervalMinutes = incoming.autoRefreshIntervalMinutes ?? 30
+            self.autoCategorizeEnabled = incoming.autoCategorizeEnabled ?? true
+            self.allowShorts = incoming.allowShorts ?? false
+            let nextTheme = incoming.festiveTheme ?? .classic
+            self.festiveTheme = nextTheme
+            self.themeEffectsEnabled = incoming.themeEffectsEnabled ?? true
+            if let remoteSyncAt = incoming.lastGlobalSyncAt {
+                if let localSyncAt = self.lastGlobalSyncAt {
+                    self.lastGlobalSyncAt = max(localSyncAt, remoteSyncAt)
+                } else {
+                    self.lastGlobalSyncAt = remoteSyncAt
+                }
+            }
+
+            // Sync Parental PIN automatically (encrypted E2E in payload)
+            ParentalSecurityVault.importSyncedPINCredentials(
+                hashV2: incoming.syncedPinHashV2,
+                salt: incoming.syncedPinSalt
+            )
+
+            self.settingsRevision = remoteSettingsRev
+            self.settingsUpdatedAt = remoteSettingsAt
+            self.lastModifiedByDevice = remoteDeviceName
+            didMutateAny = true
+
+            if nextTheme != previousTheme {
+                applyHomeScreenAppIcon(for: nextTheme)
+            }
+        } else {
+            // Even if local settings are newer, still merge remote watch time & favorites for matching kids!
+            let remoteChildMap = Dictionary(uniqueKeysWithValues: incoming.children.map { ($0.id, $0) })
+            for idx in children.indices {
+                if let remoteChild = remoteChildMap[children[idx].id],
+                   remoteChild.watchedDateStamp == children[idx].watchedDateStamp {
+                    let localReset = children[idx].lastTimeResetAt ?? .distantPast
+                    let remoteReset = remoteChild.lastTimeResetAt ?? .distantPast
+                    if remoteReset >= localReset && remoteChild.watchedSecondsToday > children[idx].watchedSecondsToday {
+                        children[idx].watchedSecondsToday = remoteChild.watchedSecondsToday
+                        didMutateAny = true
+                    }
+                    if remoteActivityAt > activityUpdatedAt && remoteChild.favoriteVideoIDs != children[idx].favoriteVideoIDs {
+                        children[idx].favoriteVideoIDs = remoteChild.favoriteVideoIDs
+                        didMutateAny = true
+                    }
+                }
+            }
+        }
+
+        if remoteActivityRev > activityRevision {
+            self.activityRevision = remoteActivityRev
+            self.activityUpdatedAt = max(self.activityUpdatedAt, remoteActivityAt)
+        }
+
+        // Stop playback immediately if currently playing channel/video was locked/blocked/hidden on another device
+        if let playing = activeVideo {
+            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            if !stillAllowed {
+                activeVideo = nil
+            }
+        }
+
+        if didMutateAny {
+            evaluateScreenTimeLock()
+            writeLocalOnlyToDisk()
+            if shouldApplySettings {
+                showToast(
+                    language == .vi
+                        ? "Đã tự động đồng bộ cài đặt từ \(remoteDeviceName) (\(sourceLabel))"
+                        : "Auto-synced settings from \(remoteDeviceName) (\(sourceLabel))",
+                    isError: false
+                )
+            }
+        }
+        return didMutateAny
     }
 
     // MARK: - Active Child & Feed Computed Properties
@@ -105,6 +381,7 @@ final class KidsTubeStore: ObservableObject {
             isPaused: false,
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
+            lastTimeResetAt: nil,
             favoriteVideoIDs: []
         )
     }
@@ -122,12 +399,44 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var approvedVideosForActiveChild: [ManagedVideo] {
-        let allowedChannelIDs = Set(approvedChannelsForActiveChild.map { $0.id })
+        let allowedChannelsById = Dictionary(uniqueKeysWithValues: approvedChannelsForActiveChild.map { ($0.id, $0) })
         return videos.filter { vid in
-            guard vid.status == .approved && allowedChannelIDs.contains(vid.channelId) else { return false }
+            guard vid.status == .approved, let ch = allowedChannelsById[vid.channelId] else { return false }
             if !allowShorts && vid.isShortVideo { return false }
+
+            // Strict Playlist Rule: when playlist(s) are active on this channel, ONLY show videos in those playlist(s)
+            if ch.isRestrictedToPlaylists {
+                let inPlaylistVideoIDs = ch.allowedPlaylistVideoIDSet.contains(vid.id)
+                let hasMatchingPlaylistTag = vid.playlistId.map { pid in
+                    ch.playlists.contains(where: { $0.id == pid })
+                } ?? false
+                return inPlaylistVideoIDs || hasMatchingPlaylistTag
+            }
+
+            // Manual-only channel without playlists: only show manually added videos
+            if ch.moderationMode == .modeCManual {
+                return vid.isManualAdded == true
+            }
+
+            // Default Mode (.modeAAuto) & Queue Mode (.modeBPending): show all approved videos of the channel
             return true
         }
+    }
+
+    func visibleVideoCount(for channel: ManagedChannel) -> Int {
+        videos.filter { vid in
+            guard vid.channelId == channel.id && vid.status == .approved else { return false }
+            if !allowShorts && vid.isShortVideo { return false }
+            if channel.isRestrictedToPlaylists {
+                let inSet = channel.allowedPlaylistVideoIDSet.contains(vid.id)
+                let tagged = vid.playlistId.map { pid in channel.playlists.contains(where: { $0.id == pid }) } ?? false
+                return inSet || tagged
+            }
+            if channel.moderationMode == .modeCManual {
+                return vid.isManualAdded == true
+            }
+            return true
+        }.count
     }
 
     var totalShortsCount: Int {
@@ -303,7 +612,7 @@ final class KidsTubeStore: ObservableObject {
         activeVideo = nil
         refreshDailyCountersIfNeeded()
         evaluateScreenTimeLock()
-        saveToDisk()
+        saveActivityToDisk()
     }
 
     func toggleFavorite(_ video: ManagedVideo) {
@@ -313,7 +622,7 @@ final class KidsTubeStore: ObservableObject {
         } else {
             children[idx].favoriteVideoIDs.insert(video.id, at: 0)
         }
-        saveToDisk()
+        saveActivityToDisk()
     }
 
     func playVideo(_ video: ManagedVideo) {
@@ -387,7 +696,7 @@ final class KidsTubeStore: ObservableObject {
                 history = Array(history.prefix(120))
             }
         }
-        saveToDisk()
+        saveActivityToDisk()
     }
 
     // MARK: - Live Screen Time & Periodic Auto-Refresh Timers
@@ -418,9 +727,9 @@ final class KidsTubeStore: ObservableObject {
                 history[hIdx].lastWatchedAt = Date()
             }
             unsavedWatchTickCounter += 1
-            if unsavedWatchTickCounter >= 6 { // Persist watch ticks every 30s instead of every 5s
+            if unsavedWatchTickCounter >= 6 { // Persist watch ticks every 30s without bumping settingsRevision
                 unsavedWatchTickCounter = 0
-                saveToDisk()
+                saveActivityToDisk()
             }
         }
         evaluateScreenTimeLock()
@@ -494,6 +803,7 @@ final class KidsTubeStore: ObservableObject {
             isPaused: false,
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
+            lastTimeResetAt: nil,
             favoriteVideoIDs: []
         )
         children.append(profile)
@@ -535,6 +845,7 @@ final class KidsTubeStore: ObservableObject {
     func resetTodayWatchTime(for childId: String) {
         guard let idx = children.firstIndex(where: { $0.id == childId }) else { return }
         children[idx].watchedSecondsToday = 0
+        children[idx].lastTimeResetAt = Date()
         children[idx].isPaused = false
         evaluateScreenTimeLock()
         saveToDisk()
@@ -641,7 +952,58 @@ final class KidsTubeStore: ObservableObject {
     func setChannelModerationMode(_ channel: ManagedChannel, mode: ChannelModerationMode) {
         guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
         channels[idx].moderationMode = mode
+        if mode == .modeAAuto {
+            // Switching back to Default ("Show all channel videos") lifts playlist restriction & syncs full channel
+            channels[idx].restrictToPlaylists = false
+            saveToDisk()
+            syncSingleChannel(channels[idx])
+        } else {
+            saveToDisk()
+        }
+    }
+
+    func setChannelRestrictToPlaylists(_ channel: ManagedChannel, restricted: Bool) {
+        guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
+        if restricted && channels[idx].playlists.isEmpty {
+            showToast(language == .vi ? "Kênh chưa có playlist nào." : "Channel has no playlists yet.", isError: true)
+            return
+        }
+        channels[idx].restrictToPlaylists = restricted
+        if !restricted {
+            channels[idx].moderationMode = .modeAAuto
+        }
+        // Immediately stop playback if active video is no longer permitted under playlist restriction
+        if let playing = activeVideo, playing.channelId == channel.id {
+            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            if !stillAllowed { activeVideo = nil }
+        }
         saveToDisk()
+        if !restricted {
+            syncSingleChannel(channels[idx])
+        }
+        showToast(
+            language == .vi
+                ? (restricted ? "\(channel.name): Chỉ hiển thị video trong Playlist." : "\(channel.name): Đã bật hiển thị tất cả video của kênh.")
+                : (restricted ? "\(channel.name): Playlist videos only." : "\(channel.name): Showing all channel videos."),
+            isError: false
+        )
+    }
+
+    func setAllChannelsToDefaultAutoMode() {
+        var changed = false
+        for idx in channels.indices {
+            if channels[idx].moderationMode != .modeAAuto {
+                channels[idx].moderationMode = .modeAAuto
+                changed = true
+            }
+        }
+        defaultModerationMode = .modeAAuto
+        if changed {
+            saveToDisk()
+            syncAllApprovedChannels(silent: false)
+        } else {
+            showToast(language == .vi ? "Tất cả các kênh đã ở chế độ mặc định (hiện tất cả video)." : "All channels already show all videos.", isError: false)
+        }
     }
 
     func removeChannel(byId channelId: String) {
@@ -718,29 +1080,184 @@ final class KidsTubeStore: ObservableObject {
             durationText: isShortFlag ? "SHORTS" : "HD",
             publishedText: KidsTubeStore.todayStamp(),
             status: .approved,
-            isShort: isShortFlag
+            isShort: isShortFlag,
+            playlistId: nil,
+            isManualAdded: true
         )
         videos.removeAll { $0.id == vid }
         videos.insert(item, at: 0)
         saveToDisk()
-        showToast(language == .vi ? "Đã duyệt & phân loại video." : "Video approved & categorized.", isError: false)
+        if ch.isRestrictedToPlaylists {
+            showToast(
+                language == .vi
+                    ? "Đã lưu video. Lưu ý: \(ch.name) đang bật chế độ Chỉ xem Playlist."
+                    : "Saved video. Note: \(ch.name) is in Playlist-only mode.",
+                isError: false
+            )
+        } else {
+            showToast(language == .vi ? "Đã duyệt & phân loại video." : "Video approved & categorized.", isError: false)
+        }
+    }
+
+    @discardableResult
+    func addManualPlaylist(urlOrId: String, customTitle: String = "", channelId: String?) async -> Bool {
+        guard let playlistId = YouTubeValidator.extractPlaylistID(from: urlOrId) else {
+            showToast(
+                language == .vi
+                    ? "Link hoặc mã Playlist YouTube không hợp lệ (cần có list=PL...)."
+                    : "Invalid YouTube Playlist URL or ID.",
+                isError: true
+            )
+            return false
+        }
+        guard let chIdx = channels.firstIndex(where: { $0.id == channelId }) ?? (channels.isEmpty ? nil : 0) else {
+            showToast(language == .vi ? "Hãy thêm ít nhất 1 kênh trước." : "Add at least one channel first.", isError: true)
+            return false
+        }
+
+        let targetChannel = channels[chIdx]
+        isSyncing = true
+        defer { isSyncing = false }
+
+        do {
+            let fetched = try await YouTubeSyncService.fetchPlaylistVideos(
+                playlistId: playlistId,
+                for: targetChannel,
+                autoCategorize: autoCategorizeEnabled,
+                limit: 80
+            )
+            let cleanCustom = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalTitle = cleanCustom.isEmpty ? fetched.title : cleanCustom
+            let videoIDs = fetched.videos.map { $0.id }
+
+            let managedPlaylist = ManagedPlaylist(
+                id: playlistId,
+                title: finalTitle,
+                urlString: "https://www.youtube.com/playlist?list=\(playlistId)",
+                videoIDs: videoIDs,
+                lastSyncedAt: Date()
+            )
+
+            var list = channels[chIdx].approvedPlaylists ?? []
+            if let existingIdx = list.firstIndex(where: { $0.id == playlistId }) {
+                list[existingIdx] = managedPlaylist
+            } else {
+                list.insert(managedPlaylist, at: 0)
+            }
+            channels[chIdx].approvedPlaylists = list
+            // Automatically restrict this channel strictly to the added playlist(s)!
+            channels[chIdx].restrictToPlaylists = true
+            channels[chIdx].lastSyncedAt = Date()
+
+            _ = mergeVideos(fetched.videos, forcePlaylistApproval: true)
+            lastGlobalSyncAt = Date()
+
+            // Immediately stop active playback if playing video on this channel is NOT in the playlist(s)
+            if let playing = activeVideo, playing.channelId == targetChannel.id {
+                let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+                if !stillAllowed { activeVideo = nil }
+            }
+
+            saveToDisk()
+            showToast(
+                language == .vi
+                    ? "Đã thêm Playlist '\(finalTitle)' (\(videoIDs.count) video) — \(targetChannel.name) chỉ xem video trong playlist."
+                    : "Added Playlist '\(finalTitle)' (\(videoIDs.count) videos) — \(targetChannel.name) restricted to playlist.",
+                isError: false
+            )
+            return true
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    func removePlaylist(_ playlistId: String, from channel: ManagedChannel) {
+        guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
+        var list = channels[idx].approvedPlaylists ?? []
+        list.removeAll { $0.id == playlistId }
+        channels[idx].approvedPlaylists = list.isEmpty ? nil : list
+
+        // Clear playlistId tag on videos belonging to removed playlist
+        for vIdx in videos.indices where videos[vIdx].channelId == channel.id && videos[vIdx].playlistId == playlistId {
+            videos[vIdx].playlistId = nil
+        }
+
+        if list.isEmpty {
+            channels[idx].restrictToPlaylists = false
+            channels[idx].moderationMode = .modeAAuto
+        }
+
+        if let playing = activeVideo, playing.channelId == channel.id {
+            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            if !stillAllowed { activeVideo = nil }
+        }
+
+        saveToDisk()
+        if list.isEmpty {
+            syncSingleChannel(channels[idx])
+            showToast(
+                language == .vi
+                    ? "Đã gỡ Playlist — \(channel.name) quay về hiển thị tất cả video."
+                    : "Playlist removed — \(channel.name) now shows all videos.",
+                isError: false
+            )
+        } else {
+            showToast(language == .vi ? "Đã gỡ Playlist khỏi \(channel.name)." : "Removed playlist from \(channel.name).", isError: false)
+        }
     }
 
     func syncSingleChannel(_ channel: ManagedChannel) {
-        guard channel.moderationMode != .modeCManual else {
-            showToast(language == .vi ? "\(channel.name) đang ở Chế độ C (thủ công)." : "\(channel.name) is in Mode C (manual only).", isError: false)
+        guard channel.isRestrictedToPlaylists || channel.moderationMode != .modeCManual else {
+            showToast(language == .vi ? "\(channel.name) đang ở chế độ Thủ công." : "\(channel.name) is in Manual mode.", isError: false)
             return
         }
         Task {
             isSyncing = true
             defer { isSyncing = false }
+
+            // If channel is restricted to playlist(s), sync all attached playlists
+            if channel.isRestrictedToPlaylists {
+                var updatedPlaylists = channel.playlists
+                var addedTotal = 0
+                for pIdx in updatedPlaylists.indices {
+                    let pl = updatedPlaylists[pIdx]
+                    if let fetched = try? await YouTubeSyncService.fetchPlaylistVideos(
+                        playlistId: pl.id,
+                        for: channel,
+                        autoCategorize: autoCategorizeEnabled,
+                        limit: 80
+                    ) {
+                        updatedPlaylists[pIdx].videoIDs = fetched.videos.map { $0.id }
+                        if updatedPlaylists[pIdx].title.isEmpty {
+                            updatedPlaylists[pIdx].title = fetched.title
+                        }
+                        updatedPlaylists[pIdx].lastSyncedAt = Date()
+                        addedTotal += mergeVideos(fetched.videos, forcePlaylistApproval: true)
+                    }
+                }
+                if let idx = channels.firstIndex(where: { $0.id == channel.id }) {
+                    channels[idx].approvedPlaylists = updatedPlaylists
+                    channels[idx].lastSyncedAt = Date()
+                }
+                lastGlobalSyncAt = Date()
+                saveToDisk()
+                showToast(
+                    language == .vi
+                        ? "Đã cập nhật Playlist của \(channel.name) (\(addedTotal) video mới)."
+                        : "Updated \(channel.name) playlists (\(addedTotal) new).",
+                    isError: false
+                )
+                return
+            }
+
             let defaultVidStatus: VideoApprovalStatus = (channel.moderationMode == .modeAAuto) ? .approved : .pending
             do {
                 let fetched = try await YouTubeSyncService.fetchLatestVideos(
                     for: channel,
                     defaultStatus: defaultVidStatus,
                     autoCategorize: autoCategorizeEnabled,
-                    limit: 15
+                    limit: 45
                 )
                 let newlyAdded = mergeVideos(fetched)
                 if let idx = channels.firstIndex(where: { $0.id == channel.id }) {
@@ -759,19 +1276,19 @@ final class KidsTubeStore: ObservableObject {
                 } else {
                     showToast(
                         language == .vi
-                            ? "Đã cập nhật & phân loại \(newlyAdded) video mới từ \(channel.name)."
-                            : "Updated & categorized \(newlyAdded) new videos from \(channel.name).",
+                            ? "Đã cập nhật \(newlyAdded) video mới từ \(channel.name)."
+                            : "Updated \(newlyAdded) new videos from \(channel.name).",
                         isError: false
                     )
                 }
             } catch {
-                showToast(language == .vi ? "Đã lưu \(channel.name) (chưa tải được RSS ngay)." : "Saved \(channel.name) (RSS pending).", isError: false)
+                showToast(language == .vi ? "Đã lưu \(channel.name) (chưa tải được video ngay)." : "Saved \(channel.name) (sync pending).", isError: false)
             }
         }
     }
 
     func syncAllApprovedChannels(silent: Bool = false) {
-        let targets = channels.filter { $0.status == .approved && $0.moderationMode != .modeCManual }
+        let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
         guard !targets.isEmpty, !isSyncing else { return }
 
         let shouldAutoCategorize = autoCategorizeEnabled
@@ -779,31 +1296,54 @@ final class KidsTubeStore: ObservableObject {
             isSyncing = true
             defer { isSyncing = false }
 
-            var results: [(String, [ManagedVideo])] = []
-            await withTaskGroup(of: (String, [ManagedVideo])?.self) { group in
+            var channelResults: [(String, [ManagedVideo], [ManagedPlaylist]?)] = []
+            await withTaskGroup(of: (String, [ManagedVideo], [ManagedPlaylist]?)?.self) { group in
                 for ch in targets {
-                    let status: VideoApprovalStatus = (ch.moderationMode == .modeAAuto) ? .approved : .pending
                     group.addTask {
-                        guard let list = try? await YouTubeSyncService.fetchLatestVideos(
-                            for: ch,
-                            defaultStatus: status,
-                            autoCategorize: shouldAutoCategorize,
-                            limit: 12
-                        ) else {
-                            return nil
+                        if ch.isRestrictedToPlaylists {
+                            var updatedPls = ch.playlists
+                            var allFetched: [ManagedVideo] = []
+                            for pIdx in updatedPls.indices {
+                                let pl = updatedPls[pIdx]
+                                if let res = try? await YouTubeSyncService.fetchPlaylistVideos(
+                                    playlistId: pl.id,
+                                    for: ch,
+                                    autoCategorize: shouldAutoCategorize,
+                                    limit: 80
+                                ) {
+                                    updatedPls[pIdx].videoIDs = res.videos.map { $0.id }
+                                    updatedPls[pIdx].lastSyncedAt = Date()
+                                    allFetched.append(contentsOf: res.videos)
+                                }
+                            }
+                            return (ch.id, allFetched, updatedPls)
+                        } else {
+                            let status: VideoApprovalStatus = (ch.moderationMode == .modeAAuto) ? .approved : .pending
+                            guard let list = try? await YouTubeSyncService.fetchLatestVideos(
+                                for: ch,
+                                defaultStatus: status,
+                                autoCategorize: shouldAutoCategorize,
+                                limit: 35
+                            ) else {
+                                return nil
+                            }
+                            return (ch.id, list, nil)
                         }
-                        return (ch.id, list)
                     }
                 }
-                for await pair in group {
-                    if let pair = pair { results.append(pair) }
+                for await tuple in group {
+                    if let tuple = tuple { channelResults.append(tuple) }
                 }
             }
 
             var addedTotal = 0
-            for (chId, fetched) in results {
-                addedTotal += mergeVideos(fetched)
+            for (chId, fetched, updatedPlaylists) in channelResults {
+                let isPlaylistBatch = updatedPlaylists != nil
+                addedTotal += mergeVideos(fetched, forcePlaylistApproval: isPlaylistBatch)
                 if let idx = channels.firstIndex(where: { $0.id == chId }) {
+                    if let pls = updatedPlaylists {
+                        channels[idx].approvedPlaylists = pls
+                    }
                     channels[idx].lastSyncedAt = Date()
                 }
             }
@@ -822,7 +1362,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     @discardableResult
-    private func mergeVideos(_ incoming: [ManagedVideo]) -> Int {
+    private func mergeVideos(_ incoming: [ManagedVideo], forcePlaylistApproval: Bool = false) -> Int {
         var existingIndexById: [String: Int] = [:]
         for (idx, vid) in videos.enumerated() {
             existingIndexById[vid.id] = idx
@@ -831,10 +1371,21 @@ final class KidsTubeStore: ObservableObject {
         var brandNew: [ManagedVideo] = []
         for item in incoming {
             if let existingIdx = existingIndexById[item.id] {
-                // Backfill Shorts flag on previously synced videos
+                // Backfill real duration text if previously placeholder "HD"
+                if videos[existingIdx].durationText == "HD" && item.durationText != "HD" && !item.durationText.isEmpty {
+                    videos[existingIdx].durationText = item.durationText
+                }
                 if item.isShort == true && videos[existingIdx].isShort != true {
                     videos[existingIdx].isShort = true
-                    videos[existingIdx].durationText = "SHORTS"
+                    if videos[existingIdx].durationText == "HD" {
+                        videos[existingIdx].durationText = "SHORTS"
+                    }
+                }
+                if let pid = item.playlistId {
+                    videos[existingIdx].playlistId = pid
+                    if forcePlaylistApproval && videos[existingIdx].status == .pending {
+                        videos[existingIdx].status = .approved
+                    }
                 }
             } else {
                 brandNew.append(item)
@@ -855,31 +1406,42 @@ final class KidsTubeStore: ObservableObject {
     // MARK: - Quick Family Sync Code (iPhone <-> iPad)
 
     func exportFamilySyncCode() -> String? {
-        let payload = FamilyBackupPayload(
-            version: 2,
-            children: children,
-            activeChildId: activeChildId,
-            channels: channels,
-            videos: videos,
-            history: Array(history.prefix(40)),
-            themeMode: themeMode,
-            language: language,
-            biometricEnabled: biometricEnabled,
-            defaultModerationMode: defaultModerationMode,
-            autoRefreshEnabled: autoRefreshEnabled,
-            autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
-            autoCategorizeEnabled: autoCategorizeEnabled,
-            allowShorts: allowShorts,
-            festiveTheme: festiveTheme,
-            themeEffectsEnabled: themeEffectsEnabled,
-            lastGlobalSyncAt: lastGlobalSyncAt
-        )
+        let payload = makeBackupPayload(historyLimit: 40)
         guard let data = try? JSONEncoder().encode(payload) else { return nil }
         return data.base64EncodedString()
     }
 
     func importFamilySyncCode(_ code: String) -> Bool {
         let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Check 1-Tap Pairing Invite Code (transfers Family Sync Key + Cloud Config + Snapshot)
+        if let invite = familySync.parsePairingInviteCode(cleaned) {
+            var newCfg = familySync.config
+            newCfg.autoSyncEnabled = true
+            newCfg.familySyncKey = invite.familySyncKey
+            newCfg.cloudSyncEnabled = invite.cloudSyncEnabled
+            newCfg.supabaseURL = invite.supabaseURL
+            newCfg.supabaseAnonKey = invite.supabaseAnonKey
+
+            if let snapshot = invite.initialPayload, !snapshot.children.isEmpty {
+                isApplyingRemoteSync = true
+                applyPayload(snapshot)
+                isApplyingRemoteSync = false
+                evaluateScreenTimeLock()
+                writeLocalOnlyToDisk()
+            }
+
+            familySync.updateConfig(newCfg)
+            showToast(
+                language == .vi
+                    ? "Đã ghép nối tự động đồng bộ gia đình (\(invite.familySyncKey))!"
+                    : "Paired auto-sync (\(invite.familySyncKey))!",
+                isError: false
+            )
+            return true
+        }
+
+        // 2. Fallback: legacy offline base64 backup code
         guard let data = Data(base64Encoded: cleaned),
               let payload = try? JSONDecoder().decode(FamilyBackupPayload.self, from: data),
               !payload.children.isEmpty else {
@@ -889,7 +1451,7 @@ final class KidsTubeStore: ObservableObject {
         applyPayload(payload)
         evaluateScreenTimeLock()
         saveToDisk()
-        showToast(language == .vi ? "Đã đồng bộ dữ liệu gia đình thành công!" : "Family data synced!", isError: false)
+        showToast(language == .vi ? "Đã nhập dữ liệu gia đình thành công!" : "Family data imported!", isError: false)
         return true
     }
 
@@ -924,6 +1486,16 @@ final class KidsTubeStore: ObservableObject {
         self.festiveTheme = payload.festiveTheme ?? .classic
         self.themeEffectsEnabled = payload.themeEffectsEnabled ?? true
         self.lastGlobalSyncAt = payload.lastGlobalSyncAt
+        let sRev = payload.settingsRevision ?? payload.syncRevision ?? 0
+        self.settingsRevision = sRev
+        self.settingsUpdatedAt = payload.settingsUpdatedAt ?? payload.lastModifiedAt ?? Date.distantPast
+        self.activityRevision = payload.activityRevision ?? 0
+        self.activityUpdatedAt = payload.activityUpdatedAt ?? payload.lastModifiedAt ?? Date.distantPast
+        self.lastModifiedByDevice = payload.lastModifiedByDevice ?? UIDevice.current.name
+        ParentalSecurityVault.importSyncedPINCredentials(
+            hashV2: payload.syncedPinHashV2,
+            salt: payload.syncedPinSalt
+        )
     }
 
     private func loadFromDisk() {
@@ -955,6 +1527,7 @@ final class KidsTubeStore: ObservableObject {
             isPaused: false,
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
+            lastTimeResetAt: nil,
             favoriteVideoIDs: []
         )
         let boProfile = ChildProfile(
@@ -970,6 +1543,7 @@ final class KidsTubeStore: ObservableObject {
             isPaused: false,
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
+            lastTimeResetAt: nil,
             favoriteVideoIDs: []
         )
         self.children = [bapProfile, boProfile]
@@ -988,17 +1562,24 @@ final class KidsTubeStore: ObservableObject {
         self.festiveTheme = .classic
         self.themeEffectsEnabled = true
         self.lastGlobalSyncAt = nil
-        saveToDisk()
+        self.settingsRevision = 0
+        self.settingsUpdatedAt = Date.distantPast
+        self.activityRevision = 0
+        self.activityUpdatedAt = Date.distantPast
+        self.lastModifiedByDevice = familySync.localDeviceName
+        writeLocalOnlyToDisk()
     }
 
-    private func makeBackupPayload() -> FamilyBackupPayload {
-        FamilyBackupPayload(
-            version: 2,
+    private func makeBackupPayload(historyLimit: Int? = nil) -> FamilyBackupPayload {
+        let histSlice = historyLimit.map { Array(history.prefix($0)) } ?? history
+        let pinCreds = ParentalSecurityVault.exportSyncedPINCredentials()
+        return FamilyBackupPayload(
+            version: 3,
             children: children,
             activeChildId: activeChildId,
             channels: channels,
             videos: videos,
-            history: history,
+            history: histSlice,
             themeMode: themeMode,
             language: language,
             biometricEnabled: biometricEnabled,
@@ -1009,11 +1590,41 @@ final class KidsTubeStore: ObservableObject {
             allowShorts: allowShorts,
             festiveTheme: festiveTheme,
             themeEffectsEnabled: themeEffectsEnabled,
-            lastGlobalSyncAt: lastGlobalSyncAt
+            lastGlobalSyncAt: lastGlobalSyncAt,
+            syncRevision: settingsRevision,
+            settingsRevision: settingsRevision,
+            settingsUpdatedAt: settingsUpdatedAt,
+            activityRevision: activityRevision,
+            activityUpdatedAt: activityUpdatedAt,
+            lastModifiedAt: max(settingsUpdatedAt, activityUpdatedAt),
+            lastModifiedByDevice: lastModifiedByDevice,
+            syncedPinHashV2: pinCreds?.hashV2,
+            syncedPinSalt: pinCreds?.salt
         )
     }
 
+    /// Call for Parent Settings, Channels, Video Approvals, Profiles, Themes, Shorts, or PIN changes.
     func saveToDisk() {
+        if !isApplyingRemoteSync {
+            settingsRevision += 1
+            settingsUpdatedAt = Date()
+            lastModifiedByDevice = familySync.localDeviceName
+            familySync.notifyLocalChange(isSettingsChange: true)
+        }
+        writeLocalOnlyToDisk()
+    }
+
+    /// Call for Kid Activity (watch ticks, history, favorites, child switch) — never overwrites Parent Settings!
+    func saveActivityToDisk() {
+        if !isApplyingRemoteSync {
+            activityRevision += 1
+            activityUpdatedAt = Date()
+            familySync.notifyLocalChange(isSettingsChange: false)
+        }
+        writeLocalOnlyToDisk()
+    }
+
+    private func writeLocalOnlyToDisk() {
         pendingSaveTask?.cancel()
         let snapshot = makeBackupPayload()
         let url = storeFileURL

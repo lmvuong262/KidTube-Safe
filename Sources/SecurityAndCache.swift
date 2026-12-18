@@ -131,6 +131,24 @@ enum ParentalSecurityVault {
         deleteKeychainItem(account: lockedUntilAccount, service: service)
     }
 
+    static func exportSyncedPINCredentials() -> (hashV2: String, salt: String)? {
+        guard let hash = readKeychainString(account: pinHashV2Account, service: service),
+              let salt = readKeychainString(account: pinSaltAccount, service: service),
+              !hash.isEmpty, !salt.isEmpty else {
+            return nil
+        }
+        return (hash, salt)
+    }
+
+    static func importSyncedPINCredentials(hashV2: String?, salt: String?) {
+        guard let hash = hashV2, let salt = salt, !hash.isEmpty, !salt.isEmpty else { return }
+        _ = writeKeychainString(salt, account: pinSaltAccount, service: service)
+        _ = writeKeychainString(hash, account: pinHashV2Account, service: service)
+        deleteKeychainItem(account: pinHashV1Account, service: service)
+        deleteKeychainItem(account: failedAttemptsAccount, service: service)
+        deleteKeychainItem(account: lockedUntilAccount, service: service)
+    }
+
     static func canUseBiometrics() -> Bool {
         let context = LAContext()
         var err: NSError?
