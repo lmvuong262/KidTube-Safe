@@ -7,6 +7,7 @@ private struct ParsedRSSEntry {
     let title: String
     let description: String
     let publishedText: String
+    let isShort: Bool
 }
 
 private final class YouTubeRSSParser: NSObject, XMLParserDelegate {
@@ -17,6 +18,7 @@ private final class YouTubeRSSParser: NSObject, XMLParserDelegate {
     private var currentTitle = ""
     private var currentDescription = ""
     private var currentPublished = ""
+    private var currentLinkIsShort = false
 
     func parse(data: Data) -> [ParsedRSSEntry] {
         entries = []
@@ -41,8 +43,13 @@ private final class YouTubeRSSParser: NSObject, XMLParserDelegate {
             currentTitle = ""
             currentDescription = ""
             currentPublished = ""
+            currentLinkIsShort = false
         } else if inEntry {
-            if elementName == "yt:videoId" { currentVideoId = "" }
+            if elementName == "link", let href = attributeDict["href"] {
+                if YouTubeValidator.isShortURL(href) {
+                    currentLinkIsShort = true
+                }
+            } else if elementName == "yt:videoId" { currentVideoId = "" }
             else if elementName == "title" { currentTitle = "" }
             else if elementName == "media:description" { currentDescription = "" }
             else if elementName == "published" { currentPublished = "" }
@@ -72,7 +79,16 @@ private final class YouTubeRSSParser: NSObject, XMLParserDelegate {
             let desc = currentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             if YouTubeValidator.isValidVideoID(vid), !title.isEmpty {
                 let shortDate = String(currentPublished.trimmingCharacters(in: .whitespacesAndNewlines).prefix(10))
-                entries.append(ParsedRSSEntry(videoId: vid, title: title, description: desc, publishedText: shortDate))
+                let detectedShort = currentLinkIsShort || YouTubeValidator.looksLikeShortMetadata(title: title, description: desc)
+                entries.append(
+                    ParsedRSSEntry(
+                        videoId: vid,
+                        title: title,
+                        description: desc,
+                        publishedText: shortDate,
+                        isShort: detectedShort
+                    )
+                )
             }
             inEntry = false
         }
@@ -229,9 +245,10 @@ enum YouTubeSyncService {
                 title: entry.title,
                 descriptionSnippet: String(entry.description.prefix(240)),
                 categories: categories,
-                durationText: "HD",
+                durationText: entry.isShort ? "SHORTS" : "HD",
                 publishedText: entry.publishedText,
-                status: defaultStatus
+                status: defaultStatus,
+                isShort: entry.isShort
             )
         }
     }

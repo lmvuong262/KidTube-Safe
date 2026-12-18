@@ -1,16 +1,45 @@
 import SwiftUI
 
-// MARK: - Root Kids Mode Shell (Dedicated iPhone Bottom TabBar + Dedicated iPad Sidebar)
+// MARK: - Scroll Offset Tracker for Full-Content Immersion Mode (iOS 15+ Safe)
+
+private struct KidsScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct ScrollOffsetAnchor: View {
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: KidsScrollOffsetKey.self,
+                value: proxy.frame(in: .named("kidsScrollSpace")).minY
+            )
+        }
+        .frame(height: 0)
+    }
+}
+
+// MARK: - Modern Visual Kids Mode Shell (Full-Content Scroll + Festive Themes + iOS/iPadOS 15+)
 
 struct KidsTubeRootView: View {
     @ObservedObject var store: KidsTubeStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showParentGate = false
     @State private var showParentDashboard = false
     @State private var showSearchBar = false
     @State private var showChildSwitcher = false
+    @State private var showThemePicker = false
+
+    // Full-content scroll immersion state
+    @State private var isChromeHidden = false
+    @State private var lastScrollY: CGFloat = 0
+    @State private var isPadSidebarCollapsed = false
 
     private var isPadRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass == .regular
@@ -20,39 +49,69 @@ struct KidsTubeRootView: View {
         verticalSizeClass == .compact
     }
 
+    private var activeAccent: Color {
+        store.festiveTheme.accentColor
+    }
+
+    private var shouldAnimateParticles: Bool {
+        store.themeEffectsEnabled
+            && store.festiveTheme.hasParticles
+            && store.activeVideo == nil
+            && !store.isTimeLimitLocked
+            && scenePhase == .active
+    }
+
     var body: some View {
         GeometryReader { geo in
+            let usePadSplit = isPadRegular && geo.size.width >= 740
+            let sidebarWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 212 : 0
+
             ZStack {
-                Color(uiColor: .systemGroupedBackground)
+                store.festiveTheme.backgroundGradient(for: colorScheme)
                     .ignoresSafeArea()
 
-                if isPadRegular && geo.size.width >= 740 {
+                // Main Content Layer (Full-Content Edge-to-Edge)
+                if usePadSplit {
                     HStack(spacing: 0) {
-                        iPadSidebar
-                        Divider()
-                        mainColumn(availableWidth: geo.size.width - 230)
+                        if !isPadSidebarCollapsed {
+                            iPadSidebar
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+                            Divider().opacity(0.35)
+                        }
+                        mainContentColumn(availableWidth: geo.size.width - sidebarWidth, usePadSplit: true)
                     }
                 } else {
-                    VStack(spacing: 0) {
-                        mainColumn(availableWidth: geo.size.width)
-                        if !isCompactHeight {
-                            iPhoneBottomTabBar
-                        }
-                    }
+                    mainContentColumn(availableWidth: geo.size.width, usePadSplit: false)
                 }
+
+                // Floating iPhone Bottom Capsule Navigation Bar (auto-hides smoothly on scroll down)
+                if !usePadSplit && !isCompactHeight && !isChromeHidden && store.activeVideo == nil && !store.isTimeLimitLocked {
+                    VStack {
+                        Spacer()
+                        floatingBottomNavBar
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(4)
+                }
+
+                // Lightweight Festive Particle Overlay (Zero CPU when video playing)
+                FestiveParticlesOverlay(theme: store.festiveTheme, isActive: shouldAnimateParticles)
+                    .zIndex(5)
 
                 if store.isTimeLimitLocked {
                     TimeLimitLockedView(store: store) {
                         showParentGate = true
                     }
                     .transition(.opacity)
-                    .zIndex(8)
+                    .zIndex(10)
                 }
 
                 if let video = store.activeVideo {
                     KidsPlayerOverlay(video: video, store: store)
                         .transition(.opacity)
-                        .zIndex(12)
+                        .zIndex(15)
                 }
 
                 if let toast = store.toastMessage {
@@ -61,16 +120,16 @@ struct KidsTubeRootView: View {
                         HStack(spacing: 8) {
                             Image(systemName: store.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             Text(toast)
-                                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                .font(.system(.footnote, design: .rounded).weight(.bold))
                                 .lineLimit(2)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                         .background(store.toastIsError ? BrandPalette.red : Color(uiColor: .label).opacity(0.92))
                         .foregroundStyle(store.toastIsError ? Color.white : Color(uiColor: .systemBackground))
                         .clipShape(Capsule())
                         .shadow(color: Color.black.opacity(0.18), radius: 8, y: 4)
-                        .padding(.bottom, 22)
+                        .padding(.bottom, (!usePadSplit && !isChromeHidden) ? 74 : 22)
                     }
                     .zIndex(25)
                 }
@@ -89,42 +148,102 @@ struct KidsTubeRootView: View {
         .sheet(isPresented: $showChildSwitcher) {
             ChildProfileSwitcherSheet(store: store)
         }
+        .sheet(isPresented: $showThemePicker) {
+            FestiveThemePickerSheet(store: store)
+        }
     }
 
-    // MARK: - Dedicated iPad Left Sidebar
+    // MARK: - Scroll Immersion Handler (Smooth Hysteresis, Zero Flicker)
+
+    private func handleScrollOffset(_ offset: CGFloat) {
+        guard !showSearchBar else {
+            if isChromeHidden {
+                withAnimation(.easeOut(duration: 0.22)) { isChromeHidden = false }
+            }
+            lastScrollY = offset
+            return
+        }
+
+        let delta = offset - lastScrollY
+        if abs(delta) < 6 { return }
+
+        if delta < -14 && offset < -48 && !isChromeHidden {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                isChromeHidden = true
+            }
+        } else if (delta > 14 || offset > -18) && isChromeHidden {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                isChromeHidden = false
+            }
+        }
+        lastScrollY = offset
+    }
+
+    private func resetChromeForTabSwitch() {
+        lastScrollY = 0
+        if isChromeHidden {
+            withAnimation(.easeOut(duration: 0.22)) {
+                isChromeHidden = false
+            }
+        }
+    }
+
+    // MARK: - Sleek Visual iPad Sidebar
 
     private var iPadSidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KidsTubeBrandMark(compact: false)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
+            HStack {
+                KidsTubeBrandMark(compact: false, accentColor: activeAccent, badgeIcon: store.festiveTheme.hasParticles ? store.festiveTheme.iconName : nil)
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        isPadSidebarCollapsed = true
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Color(uiColor: .secondarySystemFill))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
 
+            // Active Child Pill
             Button {
                 showChildSwitcher = true
             } label: {
                 HStack(spacing: 10) {
-                    ChildAvatarBadge(child: store.activeChild, size: 38)
+                    ChildAvatarBadge(child: store.activeChild, size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(store.activeChild.nickname)
                             .font(.system(.subheadline, design: .rounded).weight(.bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(remainingTimeBadge)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.fill")
+                                .font(.system(size: 10))
+                            Text("\(max(0, store.remainingSecondsToday / 60))p")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(activeAccent)
                     }
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption.weight(.bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(10)
+                .padding(9)
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 12)
 
+            // Navigation Items
             VStack(spacing: 4) {
                 ForEach(KidsTab.allCases) { tab in
                     let active = store.selectedTab == tab
@@ -132,6 +251,7 @@ struct KidsTubeRootView: View {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             store.selectedTab = tab
                             if tab == .home { store.selectedChannelId = nil }
+                            resetChromeForTabSwitch()
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -144,8 +264,8 @@ struct KidsTubeRootView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
-                        .background(active ? BrandPalette.red.opacity(0.13) : Color.clear)
-                        .foregroundStyle(active ? BrandPalette.red : Color.primary)
+                        .background(active ? activeAccent.opacity(0.14) : Color.clear)
+                        .foregroundStyle(active ? activeAccent : Color.primary)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -155,87 +275,161 @@ struct KidsTubeRootView: View {
 
             Spacer()
 
-            Button {
-                showParentGate = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield.fill")
-                    Text(store.language == .vi ? "Chế độ Phụ huynh" : "Parent Mode")
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                    Spacer()
-                    if !store.pendingVideos.isEmpty {
-                        Text("\(store.pendingVideos.count)")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(BrandPalette.red)
-                            .foregroundStyle(.white)
-                            .clipShape(Capsule())
-                    }
+            // Quick Visual Theme + Parent Lock Row
+            HStack(spacing: 8) {
+                Button {
+                    showThemePicker = true
+                } label: {
+                    Image(systemName: store.festiveTheme.iconName)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(
+                            LinearGradient(
+                                colors: store.festiveTheme.previewGradientColors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(BrandPalette.red.opacity(0.12))
-                .foregroundStyle(BrandPalette.red)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button {
+                    showParentGate = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.shield.fill")
+                        Text(store.language == .vi ? "Phụ huynh" : "Parents")
+                            .font(.system(.footnote, design: .rounded).weight(.bold))
+                        Spacer(minLength: 0)
+                        if !store.pendingVideos.isEmpty {
+                            Text("\(store.pendingVideos.count)")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(activeAccent)
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 42)
+                    .background(activeAccent.opacity(0.12))
+                    .foregroundStyle(activeAccent)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
         }
-        .frame(width: 230)
-        .background(Color(uiColor: .systemBackground))
+        .frame(width: 212)
+        .background(.ultraThinMaterial)
     }
 
-    // MARK: - Main Content Column
+    // MARK: - Main Content Column with Auto-Hiding Header
 
-    private func mainColumn(availableWidth: CGFloat) -> some View {
+    private func mainContentColumn(availableWidth: CGFloat, usePadSplit: Bool) -> some View {
         VStack(spacing: 0) {
-            topHeader(showBrandAndChild: !(isPadRegular && availableWidth + 230 >= 740))
-
-            if showSearchBar && !isPadRegular {
-                searchFieldRow
+            if !isChromeHidden {
+                compactTopHeader(usePadSplit: usePadSplit)
                     .transition(.move(edge: .top).combined(with: .opacity))
+
+                if showSearchBar && !usePadSplit {
+                    searchFieldRow
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
 
-            switch store.selectedTab {
-            case .home:
-                homeFeed(width: availableWidth)
-            case .categories:
-                categoriesDirectoryView(width: availableWidth)
-            case .channels:
-                channelsDirectoryView(width: availableWidth)
-            case .favorites:
-                favoritesView(width: availableWidth)
-            case .history:
-                historyView(width: availableWidth)
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    switch store.selectedTab {
+                    case .home:
+                        homeFeed(width: availableWidth, usePadSplit: usePadSplit)
+                    case .categories:
+                        categoriesDirectoryView(width: availableWidth, usePadSplit: usePadSplit)
+                    case .channels:
+                        channelsDirectoryView(width: availableWidth, usePadSplit: usePadSplit)
+                    case .favorites:
+                        favoritesView(width: availableWidth, usePadSplit: usePadSplit)
+                    case .history:
+                        historyView(width: availableWidth, usePadSplit: usePadSplit)
+                    }
+                }
+                .coordinateSpace(name: "kidsScrollSpace")
+                .onPreferenceChange(KidsScrollOffsetKey.self) { val in
+                    handleScrollOffset(val)
+                }
+
+                // Subtle floating reveal button when chrome is hidden in Full-Content Mode
+                if isChromeHidden {
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isChromeHidden = false
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .black))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Circle())
+                            .shadow(color: Color.black.opacity(0.12), radius: 5, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
+                    .padding(.trailing, 14)
+                    .transition(.scale.combined(with: .opacity))
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Top Header
+    // MARK: - Minimal Icon-Forward Top Header
 
-    private func topHeader(showBrandAndChild: Bool) -> some View {
-        HStack(spacing: 10) {
-            if showBrandAndChild {
+    private func compactTopHeader(usePadSplit: Bool) -> some View {
+        HStack(spacing: 8) {
+            if usePadSplit && isPadSidebarCollapsed {
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        isPadSidebarCollapsed = false
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !usePadSplit || isPadSidebarCollapsed {
                 Button {
                     store.selectedTab = .home
                     store.selectedCategory = .all
                     store.selectedChannelId = nil
                     store.searchQuery = ""
                 } label: {
-                    KidsTubeBrandMark(compact: isCompactHeight)
+                    KidsTubeBrandMark(
+                        compact: isCompactHeight,
+                        accentColor: activeAccent,
+                        badgeIcon: store.festiveTheme.hasParticles ? store.festiveTheme.iconName : nil
+                    )
                 }
                 .buttonStyle(.plain)
             }
 
-            if isPadRegular {
+            if usePadSplit {
+                // Clean visual search capsule on iPad
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField(
-                        store.language == .vi ? "Tìm trong thư viện đã duyệt..." : "Search approved library...",
+                        store.language == .vi ? "Tìm video..." : "Search...",
                         text: $store.searchQuery
                     )
                     .font(.system(.subheadline, design: .rounded))
@@ -251,35 +445,25 @@ struct KidsTubeRootView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .frame(maxWidth: 420)
+                .padding(.vertical, 8)
+                .frame(maxWidth: 380)
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(Capsule())
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
             } else {
                 Spacer(minLength: 4)
 
+                // Child Avatar Quick Switcher
                 Button {
                     showChildSwitcher = true
                 } label: {
-                    HStack(spacing: 6) {
-                        ChildAvatarBadge(child: store.activeChild, size: 26)
-                        if !isCompactHeight {
-                            Text(store.activeChild.nickname)
-                                .font(.system(.caption, design: .rounded).weight(.bold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.leading, 4)
-                    .padding(.trailing, isCompactHeight ? 4 : 10)
-                    .padding(.vertical, 4)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .clipShape(Capsule())
+                    ChildAvatarBadge(child: store.activeChild, size: 32)
+                        .overlay(Circle().stroke(activeAccent.opacity(0.45), lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
 
+                // Search Icon Button
                 Button {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         showSearchBar.toggle()
@@ -290,12 +474,34 @@ struct KidsTubeRootView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(showSearchBar ? .white : .primary)
                         .frame(width: 34, height: 34)
-                        .background(showSearchBar ? BrandPalette.red : Color(uiColor: .secondarySystemGroupedBackground))
+                        .background(showSearchBar ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
             }
 
+            // Theme Picker Icon Button (vibrant gradient)
+            if !usePadSplit || isPadSidebarCollapsed {
+                Button {
+                    showThemePicker = true
+                } label: {
+                    Image(systemName: store.festiveTheme.iconName)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            LinearGradient(
+                                colors: store.festiveTheme.previewGradientColors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Refresh Icon Button
             Button {
                 store.syncAllApprovedChannels(silent: false)
             } label: {
@@ -314,21 +520,22 @@ struct KidsTubeRootView: View {
             }
             .buttonStyle(.plain)
 
-            if showBrandAndChild {
+            // Parent Lock Button (on iPhone or collapsed iPad sidebar)
+            if !usePadSplit || isPadSidebarCollapsed {
                 Button {
                     showParentGate = true
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(BrandPalette.red)
+                            .foregroundStyle(activeAccent)
                             .frame(width: 34, height: 34)
-                            .background(BrandPalette.red.opacity(0.13))
+                            .background(activeAccent.opacity(0.14))
                             .clipShape(Circle())
 
                         if !store.pendingVideos.isEmpty {
                             Circle()
-                                .fill(BrandPalette.red)
+                                .fill(activeAccent)
                                 .frame(width: 9, height: 9)
                                 .offset(x: 2, y: -2)
                         }
@@ -337,10 +544,10 @@ struct KidsTubeRootView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, isCompactHeight ? 7 : 10)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(Divider().opacity(0.45), alignment: .bottom)
+        .padding(.horizontal, 14)
+        .padding(.vertical, isCompactHeight ? 6 : 8)
+        .background(.ultraThinMaterial)
+        .overlay(Divider().opacity(0.3), alignment: .bottom)
     }
 
     private var searchFieldRow: some View {
@@ -348,7 +555,7 @@ struct KidsTubeRootView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
             TextField(
-                store.language == .vi ? "Tìm trong thư viện đã duyệt..." : "Search approved library...",
+                store.language == .vi ? "Tìm video..." : "Search videos...",
                 text: $store.searchQuery
             )
             .font(.system(.subheadline, design: .rounded))
@@ -364,25 +571,30 @@ struct KidsTubeRootView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(Capsule())
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(Divider().opacity(0.45), alignment: .bottom)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial)
     }
 
     // MARK: - Tab 1: Home Feed
 
-    private func homeFeed(width: CGFloat) -> some View {
+    private func homeFeed(width: CGFloat, usePadSplit: Bool) -> some View {
         let cols = makeVideoGridColumns(for: width)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+        let bottomInset: CGFloat = usePadSplit ? 24 : 88
+
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                ScrollOffsetAnchor()
+
+                // Vibrant Icon-Forward Category Chips
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(LearningCategory.allCases) { cat in
                             let selected = store.selectedCategory == cat
+                            let pillColor = (cat == .all) ? activeAccent : cat.accentColor
                             Button {
                                 withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
                                     store.selectedCategory = cat
@@ -390,35 +602,34 @@ struct KidsTubeRootView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: cat.iconName)
-                                        .font(.system(size: 12, weight: .bold))
+                                        .font(.system(size: 13, weight: .bold))
                                     Text(cat.title(lang: store.language))
-                                        .font(.system(.footnote, design: .rounded).weight(.bold))
+                                        .font(.system(.caption, design: .rounded).weight(.bold))
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
-                                .padding(.horizontal, 13)
+                                .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(selected ? cat.accentColor : Color(uiColor: .systemBackground))
+                                .background(selected ? pillColor : Color(uiColor: .systemBackground).opacity(0.92))
                                 .foregroundStyle(selected ? .white : .primary)
-                                .overlay(
-                                    Capsule().stroke(selected ? Color.clear : Color(uiColor: .separator).opacity(0.25), lineWidth: 0.8)
-                                )
                                 .clipShape(Capsule())
+                                .shadow(color: selected ? pillColor.opacity(0.28) : Color.black.opacity(0.04), radius: 5, y: 2)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                 }
-                .padding(.top, 12)
+                .padding(.top, 10)
 
+                // Visual Channel Avatar Strip
                 if !store.approvedChannelsForActiveChild.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ChannelChipButton(
-                                title: store.language == .vi ? "Tất cả kênh" : "All Channels",
+                                title: store.language == .vi ? "Tất cả" : "All",
                                 initial: "★",
-                                color: BrandPalette.red,
+                                color: activeAccent,
                                 avatarURL: nil,
                                 isSelected: store.selectedChannelId == nil
                             ) {
@@ -437,61 +648,72 @@ struct KidsTubeRootView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 14)
                     }
                 }
 
+                // Continue Watching Strip (Visual Cards)
                 if store.searchQuery.isEmpty && store.selectedCategory == .all && store.selectedChannelId == nil && !store.continueWatchingVideos.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(store.language == .vi ? "Tiếp tục xem" : "Continue Watching")
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                            .padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(store.continueWatchingVideos.prefix(6), id: \.video.id) { item in
+                                Button {
+                                    store.playVideo(item.video)
+                                } label: {
+                                    HStack(spacing: 9) {
+                                        Color(uiColor: .secondarySystemFill)
+                                            .frame(width: 96, height: 54)
+                                            .overlay(SafeThumbnailView(url: item.video.thumbnailURL))
+                                            .clipped()
+                                            .overlay(
+                                                Image(systemName: "play.fill")
+                                                    .font(.system(size: 14, weight: .black))
+                                                    .foregroundStyle(.white)
+                                                    .padding(6)
+                                                    .background(Color.black.opacity(0.55))
+                                                    .clipShape(Circle())
+                                            )
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(store.continueWatchingVideos.prefix(6), id: \.video.id) { item in
-                                    Button {
-                                        store.playVideo(item.video)
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Color(uiColor: .secondarySystemFill)
-                                                .frame(width: 112, height: 63)
-                                                .overlay(SafeThumbnailView(url: item.video.thumbnailURL))
-                                                .clipped()
-                                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(item.video.title)
-                                                    .font(.system(.caption, design: .rounded).weight(.bold))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(2)
-                                                Text(store.language == .vi ? "Đang xem ở \(formatClock(item.position))" : "Resume at \(formatClock(item.position))")
-                                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                                    .foregroundStyle(BrandPalette.red)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.video.title)
+                                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(2)
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "clock.fill")
+                                                    .font(.system(size: 9))
+                                                Text(formatClock(item.position))
+                                                    .font(.system(size: 10, weight: .bold, design: .rounded))
                                             }
-                                            .frame(width: 145, alignment: .leading)
+                                            .foregroundStyle(activeAccent)
                                         }
-                                        .padding(8)
-                                        .background(Color(uiColor: .systemBackground))
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .frame(width: 132, alignment: .leading)
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(7)
+                                    .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 16)
                         }
+                        .padding(.horizontal, 14)
                     }
                 }
 
+                // Main Video Grid
                 let items = store.filteredKidsVideos
                 if items.isEmpty {
                     emptySearchOrFeedView
                 } else {
-                    LazyVGrid(columns: cols, alignment: .center, spacing: 16) {
+                    LazyVGrid(columns: cols, alignment: .center, spacing: 14) {
                         ForEach(items) { vid in
                             KidsVideoCard(
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
                                 channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
+                                themeAccent: activeAccent,
                                 isFavorite: store.isFavorite(vid.id),
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -499,45 +721,43 @@ struct KidsTubeRootView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, bottomInset)
                 }
             }
         }
     }
 
-    // MARK: - Tab 2: 7 Learning Categories Directory
+    // MARK: - Tab 2: Visual Learning Categories Grid
 
-    private func categoriesDirectoryView(width: CGFloat) -> some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 14), count: width >= 720 ? 3 : 2)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(store.language == .vi ? "Danh mục học tập" : "Learning Topics")
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+    private func categoriesDirectoryView(width: CGFloat, usePadSplit: Bool) -> some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: width >= 720 ? 3 : 2)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                ScrollOffsetAnchor()
 
-                LazyVGrid(columns: cols, spacing: 14) {
+                LazyVGrid(columns: cols, spacing: 12) {
                     ForEach(LearningCategory.contentCategories) { cat in
                         let count = store.approvedVideosForActiveChild.filter { $0.categories.contains(cat) }.count
                         Button {
                             store.selectedCategory = cat
                             store.selectedChannelId = nil
                             store.selectedTab = .home
+                            resetChromeForTabSwitch()
                         } label: {
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(spacing: 10) {
                                 HStack {
                                     ZStack {
                                         Circle()
                                             .fill(cat.accentColor.opacity(0.16))
-                                            .frame(width: 44, height: 44)
+                                            .frame(width: 48, height: 48)
                                         Image(systemName: cat.iconName)
-                                            .font(.system(size: 20, weight: .bold))
+                                            .font(.system(size: 22, weight: .bold))
                                             .foregroundStyle(cat.accentColor)
                                     }
                                     Spacer()
                                     Text("\(count)")
-                                        .font(.system(.caption, design: .rounded).weight(.bold))
+                                        .font(.system(.caption, design: .rounded).weight(.heavy))
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 4)
                                         .background(cat.accentColor.opacity(0.14))
@@ -545,82 +765,88 @@ struct KidsTubeRootView: View {
                                         .clipShape(Capsule())
                                 }
 
-                                Text(cat.title(lang: store.language))
-                                    .font(.system(.headline, design: .rounded).weight(.bold))
-                                    .foregroundStyle(.primary)
-
-                                Text(cat.subtopics(lang: store.language).prefix(3).joined(separator: " • "))
-                                    .font(.system(.caption, design: .rounded))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
+                                HStack {
+                                    Text(cat.title(lang: store.language))
+                                        .font(.system(.headline, design: .rounded).weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
                             }
                             .padding(14)
-                            .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
-                            .background(Color(uiColor: .systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .background(Color(uiColor: .systemBackground).opacity(0.95))
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, usePadSplit ? 24 : 88)
             }
         }
     }
 
-    // MARK: - Tab 3: Approved Channels Directory
+    // MARK: - Tab 3: Visual Approved Channels Grid
 
-    private func channelsDirectoryView(width: CGFloat) -> some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 14), count: width >= 720 ? 3 : 2)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(store.language == .vi ? "Kênh đã được phê duyệt" : "Approved Channels")
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+    private func channelsDirectoryView(width: CGFloat, usePadSplit: Bool) -> some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: width >= 720 ? 3 : 2)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                ScrollOffsetAnchor()
 
                 if store.approvedChannelsForActiveChild.isEmpty {
                     emptySearchOrFeedView
                 } else {
-                    LazyVGrid(columns: cols, spacing: 14) {
+                    LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(store.approvedChannelsForActiveChild) { ch in
                             let vidCount = store.approvedVideosForActiveChild.filter { $0.channelId == ch.id }.count
                             Button {
                                 store.selectedChannelId = ch.id
                                 store.selectedCategory = .all
                                 store.selectedTab = .home
+                                resetChromeForTabSwitch()
                             } label: {
                                 VStack(spacing: 10) {
                                     ChannelAvatarView(
                                         name: ch.name,
                                         colorHex: ch.avatarColorHex,
                                         avatarURLString: ch.avatarURL,
-                                        size: 58
+                                        size: 62
                                     )
+                                    .shadow(color: ColorHex.color(from: ch.avatarColorHex).opacity(0.25), radius: 6, y: 3)
 
                                     Text(ch.name)
                                         .font(.system(.subheadline, design: .rounded).weight(.bold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
 
-                                    Text("\(ch.category.title(lang: store.language)) • \(vidCount) video")
-                                        .font(.system(.caption, design: .rounded))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Image(systemName: ch.category.iconName)
+                                            .foregroundStyle(ch.category.accentColor)
+                                        Text("\(vidCount)")
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                    }
+                                    .font(.system(.caption, design: .rounded))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(ch.category.accentColor.opacity(0.12))
+                                    .foregroundStyle(.primary)
+                                    .clipShape(Capsule())
                                 }
                                 .padding(14)
                                 .frame(maxWidth: .infinity)
-                                .background(Color(uiColor: .systemBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
         }
@@ -628,34 +854,32 @@ struct KidsTubeRootView: View {
 
     // MARK: - Tab 4: Favorites
 
-    private func favoritesView(width: CGFloat) -> some View {
+    private func favoritesView(width: CGFloat, usePadSplit: Bool) -> some View {
         let cols = makeVideoGridColumns(for: width)
         let items = store.favoriteVideosForActiveChild
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(store.language == .vi ? "Video yêu thích của \(store.activeChild.nickname)" : "\(store.activeChild.nickname)'s Favorites")
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                ScrollOffsetAnchor()
 
                 if items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "heart.circle")
-                            .font(.system(size: 46))
-                            .foregroundStyle(.secondary)
-                        Text(store.language == .vi ? "Bé chưa thả tim video nào." : "No favorite videos yet.")
-                            .font(.system(.subheadline, design: .rounded))
+                    VStack(spacing: 10) {
+                        Image(systemName: "heart.circle.fill")
+                            .font(.system(size: 50))
+                            .foregroundStyle(activeAccent.opacity(0.45))
+                        Text(store.language == .vi ? "Chưa có video yêu thích" : "No favorites yet")
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 70)
+                    .padding(.top, 80)
                 } else {
-                    LazyVGrid(columns: cols, spacing: 16) {
+                    LazyVGrid(columns: cols, spacing: 14) {
                         ForEach(items) { vid in
                             KidsVideoCard(
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
                                 channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
+                                themeAccent: activeAccent,
                                 isFavorite: true,
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -663,8 +887,9 @@ struct KidsTubeRootView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
         }
@@ -672,27 +897,24 @@ struct KidsTubeRootView: View {
 
     // MARK: - Tab 5: Watch History
 
-    private func historyView(width: CGFloat) -> some View {
+    private func historyView(width: CGFloat, usePadSplit: Bool) -> some View {
         let entries = store.historyForActiveChild
         let videoMap = Dictionary(uniqueKeysWithValues: store.approvedVideosForActiveChild.map { ($0.id, $0) })
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(store.language == .vi ? "Lịch sử đã xem" : "Watch History")
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollOffsetAnchor()
 
                 if entries.isEmpty {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 46))
-                            .foregroundStyle(.secondary)
-                        Text(store.language == .vi ? "Chưa có video nào trong lịch sử." : "No watch history yet.")
-                            .font(.system(.subheadline, design: .rounded))
+                            .font(.system(size: 50))
+                            .foregroundStyle(activeAccent.opacity(0.45))
+                        Text(store.language == .vi ? "Chưa có lịch sử xem" : "No history yet")
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 70)
+                    .padding(.top, 80)
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(entries) { entry in
@@ -702,10 +924,10 @@ struct KidsTubeRootView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Color(uiColor: .secondarySystemFill)
-                                            .frame(width: 136, height: 76)
+                                            .frame(width: 132, height: 74)
                                             .overlay(SafeThumbnailView(url: vid.thumbnailURL))
                                             .clipped()
-                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(vid.title)
@@ -714,70 +936,80 @@ struct KidsTubeRootView: View {
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
 
-                                            Text(vid.channelName)
-                                                .font(.system(.caption, design: .rounded))
-                                                .foregroundStyle(.secondary)
-
-                                            if entry.lastPositionSeconds >= 10 {
-                                                Text(store.language == .vi ? "Xem tiếp từ \(formatClock(entry.lastPositionSeconds))" : "Resume at \(formatClock(entry.lastPositionSeconds))")
-                                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                                    .foregroundStyle(BrandPalette.red)
+                                            HStack(spacing: 6) {
+                                                Text(vid.channelName)
+                                                    .font(.system(.caption, design: .rounded))
+                                                    .foregroundStyle(.secondary)
+                                                if entry.lastPositionSeconds >= 10 {
+                                                    Text("• \(formatClock(entry.lastPositionSeconds))")
+                                                        .font(.system(.caption, design: .rounded).weight(.bold))
+                                                        .foregroundStyle(activeAccent)
+                                                }
                                             }
                                         }
                                         Spacer()
                                     }
-                                    .padding(10)
-                                    .background(Color(uiColor: .systemBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .padding(9)
+                                    .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
         }
     }
 
-    // MARK: - iPhone Bottom Tab Bar
+    // MARK: - Modern Floating Glass Bottom Bar (iPhone)
 
-    private var iPhoneBottomTabBar: some View {
+    private var floatingBottomNavBar: some View {
         HStack(spacing: 4) {
             ForEach(KidsTab.allCases) { tab in
                 let active = store.selectedTab == tab
                 Button {
-                    store.selectedTab = tab
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                        store.selectedTab = tab
+                        resetChromeForTabSwitch()
+                    }
                 } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 3) {
                         Image(systemName: tab.iconName)
-                            .font(.system(size: 20, weight: active ? .bold : .semibold))
+                            .font(.system(size: active ? 20 : 18, weight: active ? .bold : .semibold))
                         Text(tab.title(lang: store.language))
-                            .font(.system(size: 10, weight: active ? .bold : .medium, design: .rounded))
+                            .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .foregroundStyle(active ? BrandPalette.red : .secondary)
+                    .background(active ? activeAccent.opacity(0.14) : Color.clear)
+                    .foregroundStyle(active ? activeAccent : .secondary)
+                    .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 6)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(Divider().opacity(0.5), alignment: .top)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial)
+        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.12), radius: 14, y: 5)
     }
 
     private var emptySearchOrFeedView: some View {
         VStack(spacing: 12) {
             Image(systemName: store.searchQuery.isEmpty ? "play.tv.fill" : "magnifyingglass")
-                .font(.system(size: 40))
-                .foregroundStyle(BrandPalette.red.opacity(0.8))
+                .font(.system(size: 42))
+                .foregroundStyle(activeAccent.opacity(0.7))
             Text(
                 store.searchQuery.isEmpty
-                    ? (store.language == .vi ? "Chưa có video nào ở mục này." : "No approved videos here yet.")
-                    : (store.language == .vi ? "Chưa tìm thấy video phù hợp. Bé hãy thử từ khóa khác nhé!" : "No matching videos found. Try another keyword!")
+                    ? (store.language == .vi ? "Chưa có video" : "No videos yet")
+                    : (store.language == .vi ? "Chưa tìm thấy video phù hợp. Bé hãy thử từ khóa khác nhé!" : "No matching videos found.")
             )
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
             .foregroundStyle(.secondary)
@@ -785,12 +1017,7 @@ struct KidsTubeRootView: View {
             .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 56)
-    }
-
-    private var remainingTimeBadge: String {
-        let mins = max(0, store.remainingSecondsToday / 60)
-        return store.language == .vi ? "Còn \(mins) phút hôm nay" : "\(mins)m left today"
+        .padding(.top, 64)
     }
 
     private func makeVideoGridColumns(for width: CGFloat) -> [GridItem] {
@@ -804,7 +1031,7 @@ struct KidsTubeRootView: View {
         } else {
             count = 1
         }
-        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
+        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
     }
 
     private func formatClock(_ totalSeconds: Int) -> String {
@@ -814,30 +1041,41 @@ struct KidsTubeRootView: View {
     }
 }
 
-// MARK: - Reusable Kids UI Components
+// MARK: - Modern Visual Components
 
 struct KidsTubeBrandMark: View {
     let compact: Bool
+    var accentColor: Color = BrandPalette.red
+    var badgeIcon: String? = nil
 
     var body: some View {
         HStack(spacing: 7) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(BrandPalette.red)
-                    .frame(width: compact ? 32 : 36, height: compact ? 24 : 26)
-                HStack(spacing: 2) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(.white)
-                        .frame(width: 3.5, height: compact ? 12 : 13)
-                    Image(systemName: "play.fill")
-                        .font(.system(size: compact ? 10 : 11, weight: .black))
-                        .foregroundStyle(.white)
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(accentColor)
+                        .frame(width: compact ? 32 : 36, height: compact ? 24 : 26)
+                    HStack(spacing: 2) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(.white)
+                            .frame(width: 3.5, height: compact ? 12 : 13)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: compact ? 10 : 11, weight: .black))
+                            .foregroundStyle(.white)
+                    }
+                }
+
+                if let icon = badgeIcon {
+                    Image(systemName: icon)
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(BrandPalette.softYellow)
+                        .offset(x: 4, y: -4)
                 }
             }
 
             if !compact {
                 Text("KidsTube")
-                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -895,11 +1133,11 @@ private struct ChannelChipButton: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.leading, 4)
-            .padding(.trailing, 11)
-            .padding(.vertical, 5)
-            .background(isSelected ? color.opacity(0.14) : Color(uiColor: .systemBackground))
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .background(isSelected ? color.opacity(0.15) : Color(uiColor: .systemBackground).opacity(0.92))
             .overlay(
-                Capsule().stroke(isSelected ? color : Color(uiColor: .separator).opacity(0.25), lineWidth: isSelected ? 1.5 : 0.8)
+                Capsule().stroke(isSelected ? color : Color(uiColor: .separator).opacity(0.2), lineWidth: isSelected ? 1.5 : 0.7)
             )
             .clipShape(Capsule())
         }
@@ -911,6 +1149,7 @@ private struct KidsVideoCard: View {
     let video: ManagedVideo
     let channelColor: Color
     let channelAvatarURL: String?
+    let themeAccent: Color
     let isFavorite: Bool
     let language: AppLanguage
     let onToggleFav: () -> Void
@@ -918,23 +1157,29 @@ private struct KidsVideoCard: View {
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 Color(uiColor: .secondarySystemFill)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .overlay(SafeThumbnailView(url: video.thumbnailURL))
                     .clipped()
                     .overlay(
-                        Text(video.durationText)
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.78))
-                            .foregroundStyle(.white)
-                            .clipShape(Capsule())
-                            .padding(8),
+                        HStack(spacing: 3) {
+                            if video.isShortVideo {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 9, weight: .black))
+                            }
+                            Text(video.isShortVideo ? "SHORTS" : video.durationText)
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(video.isShortVideo ? themeAccent : Color.black.opacity(0.76))
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                        .padding(8),
                         alignment: .bottomTrailing
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
                 HStack(alignment: .top, spacing: 9) {
                     ZStack {
@@ -959,24 +1204,20 @@ private struct KidsVideoCard: View {
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
-                            .frame(minHeight: 38, alignment: .topLeading)
+                            .frame(minHeight: 36, alignment: .topLeading)
 
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Text(video.channelName)
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            Text("•")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Text(video.primaryCategory.title(lang: language))
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(video.primaryCategory.accentColor.opacity(0.14))
+
+                            Image(systemName: video.primaryCategory.iconName)
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(video.primaryCategory.accentColor)
-                                .clipShape(Capsule())
-                                .lineLimit(1)
+                                .padding(4)
+                                .background(video.primaryCategory.accentColor.opacity(0.14))
+                                .clipShape(Circle())
                         }
                     }
 
@@ -984,19 +1225,19 @@ private struct KidsVideoCard: View {
 
                     Button(action: onToggleFav) {
                         Image(systemName: isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(isFavorite ? BrandPalette.red : .secondary)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isFavorite ? themeAccent : .secondary.opacity(0.75))
                             .padding(4)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 2)
             }
-            .padding(10)
+            .padding(9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color(uiColor: .systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: Color.black.opacity(0.05), radius: 7, y: 3)
+            .background(Color(uiColor: .systemBackground).opacity(0.96))
+            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .shadow(color: Color.black.opacity(0.06), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
     }
@@ -1010,33 +1251,44 @@ private struct ChildProfileSwitcherSheet: View {
 
     var body: some View {
         NavigationView {
-            List {
-                ForEach(store.children) { child in
-                    Button {
-                        store.switchActiveChild(child.id)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ChildAvatarBadge(child: child, size: 42)
-                            VStack(alignment: .leading, spacing: 2) {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    ForEach(store.children) { child in
+                        let selected = child.id == store.activeChild.id
+                        Button {
+                            store.switchActiveChild(child.id)
+                            dismiss()
+                        } label: {
+                            VStack(spacing: 10) {
+                                ChildAvatarBadge(child: child, size: 58)
                                 Text(child.nickname)
-                                    .font(.system(.headline, design: .rounded))
+                                    .font(.system(.headline, design: .rounded).weight(.bold))
                                     .foregroundStyle(.primary)
-                                Text(store.language == .vi ? "Độ tuổi \(child.ageBand) • Giới hạn \(child.dailyLimitMinutes) phút/ngày" : "Age \(child.ageBand) • \(child.dailyLimitMinutes)m/day")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "clock.fill")
+                                        .font(.caption2)
+                                    Text("\(child.dailyLimitMinutes)p")
+                                        .font(.caption.weight(.bold))
+                                }
+                                .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            if child.id == store.activeChild.id {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(BrandPalette.red)
-                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(16)
             }
-            .navigationTitle(store.language == .vi ? "Chọn hồ sơ bé" : "Switch Child Profile")
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle(store.language == .vi ? "Chọn bé" : "Profiles")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1060,7 +1312,7 @@ private struct TimeLimitLockedView: View {
                     .frame(width: 110, height: 110)
                 Image(systemName: "moon.stars.fill")
                     .font(.system(size: 48))
-                    .foregroundStyle(BrandPalette.red)
+                    .foregroundStyle(store.festiveTheme.accentColor)
             }
 
             Text(store.language == .vi ? "Đến giờ nghỉ ngơi rồi!" : "Time for a Break!")
@@ -1077,14 +1329,14 @@ private struct TimeLimitLockedView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield.fill")
-                    Text(store.language == .vi ? "Phụ huynh mở khóa" : "Parent Unlock")
+                    Text(store.language == .vi ? "Mở khóa" : "Unlock")
                         .font(.system(.headline, design: .rounded).weight(.bold))
                 }
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 24)
                 .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
-            .tint(BrandPalette.red)
+            .tint(store.festiveTheme.accentColor)
             .clipShape(Capsule())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

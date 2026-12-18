@@ -303,9 +303,17 @@ struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
     var durationText: String
     var publishedText: String
     var status: VideoApprovalStatus
+    var isShort: Bool?
 
     var primaryCategory: LearningCategory {
         categories.first ?? .science
+    }
+
+    var isShortVideo: Bool {
+        if let explicit = isShort {
+            return explicit
+        }
+        return YouTubeValidator.looksLikeShortMetadata(title: title, description: descriptionSnippet)
     }
 
     var thumbnailURL: URL? {
@@ -350,6 +358,9 @@ struct FamilyBackupPayload: Codable, Sendable {
     var autoRefreshEnabled: Bool?
     var autoRefreshIntervalMinutes: Int?
     var autoCategorizeEnabled: Bool?
+    var allowShorts: Bool?
+    var festiveTheme: FestiveTheme?
+    var themeEffectsEnabled: Bool?
     var lastGlobalSyncAt: Date?
 }
 
@@ -378,12 +389,12 @@ enum CuratedCatalog {
 
     static func starterVideos() -> [ManagedVideo] {
         [
-            ManagedVideo(id: "1Q_4HXewiS0", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "4 Amazing Science Experiments for a Day Inside", descriptionSnippet: "Fun science experiments kids can try at home.", categories: [.science, .creativity], durationText: "17:09", publishedText: "2020-12-28", status: .approved),
-            ManagedVideo(id: "hHQpiCrZSIc", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "The Amazing Science of Balloons", descriptionSnippet: "Learn how air and balloons work with fun science.", categories: [.science], durationText: "13:50", publishedText: "2023-12-04", status: .approved),
-            ManagedVideo(id: "xg4_gWt8N_Q", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "The Alphabet From A - Z | Phonics For Kids", descriptionSnippet: "Learn to read with A to Z phonics songs.", categories: [.english], durationText: "02:35", publishedText: "2017-05-15", status: .approved),
-            ManagedVideo(id: "VxBEmaaSh1c", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "One Syllable Words | Phonics for Kids", descriptionSnippet: "Reading phonics and English words for children.", categories: [.english], durationText: "23:07", publishedText: "2017-09-27", status: .approved),
-            ManagedVideo(id: "7yDmGnA8Hw0", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the bridge riddle?", descriptionSnippet: "Classic logic and math puzzle for critical thinking.", categories: [.logic, .math], durationText: "03:50", publishedText: "2015-09-01", status: .approved),
-            ManagedVideo(id: "7Vd1dTBVbFg", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the passcode riddle?", descriptionSnippet: "Logic riddle to test problem solving.", categories: [.logic, .math], durationText: "04:08", publishedText: "2016-07-07", status: .approved)
+            ManagedVideo(id: "1Q_4HXewiS0", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "4 Amazing Science Experiments for a Day Inside", descriptionSnippet: "Fun science experiments kids can try at home.", categories: [.science, .creativity], durationText: "17:09", publishedText: "2020-12-28", status: .approved, isShort: false),
+            ManagedVideo(id: "hHQpiCrZSIc", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "The Amazing Science of Balloons", descriptionSnippet: "Learn how air and balloons work with fun science.", categories: [.science], durationText: "13:50", publishedText: "2023-12-04", status: .approved, isShort: false),
+            ManagedVideo(id: "xg4_gWt8N_Q", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "The Alphabet From A - Z | Phonics For Kids", descriptionSnippet: "Learn to read with A to Z phonics songs.", categories: [.english], durationText: "02:35", publishedText: "2017-05-15", status: .approved, isShort: false),
+            ManagedVideo(id: "VxBEmaaSh1c", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "One Syllable Words | Phonics for Kids", descriptionSnippet: "Reading phonics and English words for children.", categories: [.english], durationText: "23:07", publishedText: "2017-09-27", status: .approved, isShort: false),
+            ManagedVideo(id: "7yDmGnA8Hw0", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the bridge riddle?", descriptionSnippet: "Classic logic and math puzzle for critical thinking.", categories: [.logic, .math], durationText: "03:50", publishedText: "2015-09-01", status: .approved, isShort: false),
+            ManagedVideo(id: "7Vd1dTBVbFg", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the passcode riddle?", descriptionSnippet: "Logic riddle to test problem solving.", categories: [.logic, .math], durationText: "04:08", publishedText: "2016-07-07", status: .approved, isShort: false)
         ]
     }
 }
@@ -445,6 +456,17 @@ enum YouTubeValidator {
             if isValidChannelID(candidate) { return candidate }
         }
         return nil
+    }
+
+    static func isShortURL(_ input: String) -> Bool {
+        let lower = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.contains("youtube.com/shorts/") || lower.contains("youtube-nocookie.com/shorts/")
+    }
+
+    static func looksLikeShortMetadata(title: String, description: String? = nil) -> Bool {
+        let combined = "\(title) \(description ?? "")".lowercased()
+        let markers = ["#shorts", "#short", "#youtubeshorts", "(shorts)", "[shorts]", " yt shorts"]
+        return markers.contains { combined.contains($0) }
     }
 }
 

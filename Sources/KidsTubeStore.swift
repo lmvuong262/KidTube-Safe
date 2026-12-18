@@ -12,6 +12,8 @@ final class KidsTubeStore: ObservableObject {
     @Published var history: [WatchHistoryEntry] = []
 
     @Published var themeMode: AppThemeMode = .system
+    @Published var festiveTheme: FestiveTheme = .classic
+    @Published var themeEffectsEnabled: Bool = true
     @Published var language: AppLanguage = .vi
     @Published var biometricEnabled: Bool = true
     @Published var defaultModerationMode: ChannelModerationMode = .modeAAuto
@@ -20,6 +22,7 @@ final class KidsTubeStore: ObservableObject {
     @Published var autoRefreshEnabled: Bool = true
     @Published var autoRefreshIntervalMinutes: Int = 30
     @Published var autoCategorizeEnabled: Bool = true
+    @Published var allowShorts: Bool = false
     @Published var lastGlobalSyncAt: Date? = nil
 
     // Kids Mode Navigation & Filters
@@ -100,8 +103,33 @@ final class KidsTubeStore: ObservableObject {
     var approvedVideosForActiveChild: [ManagedVideo] {
         let allowedChannelIDs = Set(approvedChannelsForActiveChild.map { $0.id })
         return videos.filter { vid in
-            vid.status == .approved && allowedChannelIDs.contains(vid.channelId)
+            guard vid.status == .approved && allowedChannelIDs.contains(vid.channelId) else { return false }
+            if !allowShorts && vid.isShortVideo { return false }
+            return true
         }
+    }
+
+    var totalShortsCount: Int {
+        videos.filter { $0.isShortVideo }.count
+    }
+
+    func setFestiveTheme(_ theme: FestiveTheme) {
+        festiveTheme = theme
+        saveToDisk()
+    }
+
+    func setAllowShorts(_ enabled: Bool) {
+        allowShorts = enabled
+        if !enabled && activeVideo?.isShortVideo == true {
+            activeVideo = nil
+        }
+        saveToDisk()
+        showToast(
+            language == .vi
+                ? (enabled ? "Đã bật hiển thị video Shorts." : "Đã tắt toàn bộ video Shorts.")
+                : (enabled ? "YouTube Shorts enabled." : "YouTube Shorts hidden."),
+            isError: false
+        )
     }
 
     var filteredKidsVideos: [ManagedVideo] {
@@ -638,6 +666,9 @@ final class KidsTubeStore: ObservableObject {
             finalCats = [ch.category]
         }
 
+        let isShortFlag = YouTubeValidator.isShortURL(urlOrId)
+            || YouTubeValidator.looksLikeShortMetadata(title: finalTitle, description: nil)
+
         let item = ManagedVideo(
             id: vid,
             channelId: ch.id,
@@ -645,9 +676,10 @@ final class KidsTubeStore: ObservableObject {
             title: finalTitle,
             descriptionSnippet: nil,
             categories: finalCats,
-            durationText: "HD",
+            durationText: isShortFlag ? "SHORTS" : "HD",
             publishedText: KidsTubeStore.todayStamp(),
-            status: .approved
+            status: .approved,
+            isShort: isShortFlag
         )
         videos.removeAll { $0.id == vid }
         videos.insert(item, at: 0)
@@ -752,11 +784,26 @@ final class KidsTubeStore: ObservableObject {
 
     @discardableResult
     private func mergeVideos(_ incoming: [ManagedVideo]) -> Int {
-        let existingIDs = Set(videos.map { $0.id })
-        let brandNew = incoming.filter { !existingIDs.contains($0.id) }
+        var existingIndexById: [String: Int] = [:]
+        for (idx, vid) in videos.enumerated() {
+            existingIndexById[vid.id] = idx
+        }
+
+        var brandNew: [ManagedVideo] = []
+        for item in incoming {
+            if let existingIdx = existingIndexById[item.id] {
+                // Backfill Shorts flag on previously synced videos
+                if item.isShort == true && videos[existingIdx].isShort != true {
+                    videos[existingIdx].isShort = true
+                    videos[existingIdx].durationText = "SHORTS"
+                }
+            } else {
+                brandNew.append(item)
+            }
+        }
+
         guard !brandNew.isEmpty else { return 0 }
         videos.insert(contentsOf: brandNew, at: 0)
-        // Sort newest published first while preserving order
         videos.sort { lhs, rhs in
             if lhs.publishedText != rhs.publishedText {
                 return lhs.publishedText > rhs.publishedText
@@ -783,6 +830,9 @@ final class KidsTubeStore: ObservableObject {
             autoRefreshEnabled: autoRefreshEnabled,
             autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
             autoCategorizeEnabled: autoCategorizeEnabled,
+            allowShorts: allowShorts,
+            festiveTheme: festiveTheme,
+            themeEffectsEnabled: themeEffectsEnabled,
             lastGlobalSyncAt: lastGlobalSyncAt
         )
         guard let data = try? JSONEncoder().encode(payload) else { return nil }
@@ -831,6 +881,9 @@ final class KidsTubeStore: ObservableObject {
         self.autoRefreshEnabled = payload.autoRefreshEnabled ?? true
         self.autoRefreshIntervalMinutes = payload.autoRefreshIntervalMinutes ?? 30
         self.autoCategorizeEnabled = payload.autoCategorizeEnabled ?? true
+        self.allowShorts = payload.allowShorts ?? false
+        self.festiveTheme = payload.festiveTheme ?? .classic
+        self.themeEffectsEnabled = payload.themeEffectsEnabled ?? true
         self.lastGlobalSyncAt = payload.lastGlobalSyncAt
     }
 
@@ -869,6 +922,9 @@ final class KidsTubeStore: ObservableObject {
         self.autoRefreshEnabled = true
         self.autoRefreshIntervalMinutes = 30
         self.autoCategorizeEnabled = true
+        self.allowShorts = false
+        self.festiveTheme = .classic
+        self.themeEffectsEnabled = true
         self.lastGlobalSyncAt = nil
         saveToDisk()
     }
@@ -888,6 +944,9 @@ final class KidsTubeStore: ObservableObject {
             autoRefreshEnabled: autoRefreshEnabled,
             autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
             autoCategorizeEnabled: autoCategorizeEnabled,
+            allowShorts: allowShorts,
+            festiveTheme: festiveTheme,
+            themeEffectsEnabled: themeEffectsEnabled,
             lastGlobalSyncAt: lastGlobalSyncAt
         )
         guard let encoded = try? JSONEncoder().encode(payload) else { return }
