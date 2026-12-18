@@ -286,18 +286,26 @@ private actor ImageTaskCoalescer {
 final class DownsampledImageCache: @unchecked Sendable {
     static let shared = DownsampledImageCache()
 
-    private let cache = NSCache<NSURL, UIImage>()
+    private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
     private let coalescer = ImageTaskCoalescer()
+    private let isLowMemoryDevice: Bool
+    private let failedLock = NSLock()
+    private var failedURLs = Set<String>()
 
     private init() {
-        cache.countLimit = 80
-        cache.totalCostLimit = 18 * 1024 * 1024
+        // Respect 2GB RAM devices (e.g. iPad Air 2) while giving modern Retina iPhones full HD sharpness
+        let ramBytes = ProcessInfo.processInfo.physicalMemory
+        let lowMem = ramBytes < 3_200_000_000
+        self.isLowMemoryDevice = lowMem
+
+        cache.countLimit = lowMem ? 64 : 110
+        cache.totalCostLimit = lowMem ? (22 * 1024 * 1024) : (48 * 1024 * 1024)
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 16
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = 6
         self.session = URLSession(configuration: config)
 
         NotificationCenter.default.addObserver(
@@ -314,42 +322,115 @@ final class DownsampledImageCache: @unchecked Sendable {
 
     func clearCache() {
         cache.removeAllObjects()
+        failedLock.lock()
+        failedURLs.removeAll()
+        failedLock.unlock()
         Task {
             await coalescer.cancelAll()
         }
     }
 
-    func cachedImage(for url: URL) -> UIImage? {
-        cache.object(forKey: url as NSURL)
+    private func effectiveMaxPixels(_ requested: CGFloat) -> CGFloat {
+        let cap: CGFloat = isLowMemoryDevice ? 840 : 1280
+        return min(max(120, requested), cap)
     }
 
-    func loadImage(from url: URL, maxPixelSize: CGFloat = 420) async -> UIImage? {
-        let key = url as NSURL
+    private func cacheKey(for url: URL, maxPixelSize: CGFloat) -> NSString {
+        let bucket = Int(effectiveMaxPixels(maxPixelSize))
+        return "\(url.absoluteString)#\(bucket)" as NSString
+    }
+
+    private func isMarkedFailed(_ url: URL) -> Bool {
+        failedLock.lock()
+        let hit = failedURLs.contains(url.absoluteString)
+        failedLock.unlock()
+        return hit
+    }
+
+    private func markFailed(_ url: URL) {
+        failedLock.lock()
+        if failedURLs.count > 600 {
+            failedURLs.removeAll()
+        }
+        failedURLs.insert(url.absoluteString)
+        failedLock.unlock()
+    }
+
+    func cachedImage(for candidates: [URL], maxPixelSize: CGFloat = 1080) -> UIImage? {
+        guard let primary = candidates.first else { return nil }
+        return cache.object(forKey: cacheKey(for: primary, maxPixelSize: maxPixelSize))
+    }
+
+    func cachedImage(for url: URL, maxPixelSize: CGFloat = 1080) -> UIImage? {
+        cache.object(forKey: cacheKey(for: url, maxPixelSize: maxPixelSize))
+    }
+
+    func loadImage(from url: URL, maxPixelSize: CGFloat = 1080) async -> UIImage? {
+        await loadBestImage(from: [url], maxPixelSize: maxPixelSize)
+    }
+
+    func loadBestImage(from candidates: [URL], maxPixelSize: CGFloat = 1080) async -> UIImage? {
+        guard let primary = candidates.first else { return nil }
+        let targetPixels = effectiveMaxPixels(maxPixelSize)
+        let key = cacheKey(for: primary, maxPixelSize: targetPixels)
         if let existing = cache.object(forKey: key) {
             return existing
         }
 
-        return await coalescer.run(for: url) { [weak self] in
+        return await coalescer.run(for: primary) { [weak self] in
             guard let self = self else { return nil }
             if let cached = self.cache.object(forKey: key) {
                 return cached
             }
-            do {
-                let (data, response) = try await self.session.data(from: url)
-                guard !Task.isCancelled,
-                      let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      !data.isEmpty,
-                      let image = DownsampledImageCache.downsample(data: data, maxPixelSize: maxPixelSize) else {
-                    return nil
+
+            let candidateCount = candidates.count
+            for (index, url) in candidates.enumerated() {
+                if Task.isCancelled { return nil }
+                let hasFallback = index < candidateCount - 1
+                if hasFallback && self.isMarkedFailed(url) {
+                    continue
                 }
-                let cost = Int(image.size.width * image.size.height * 4)
-                self.cache.setObject(image, forKey: key, cost: cost)
-                return image
-            } catch {
-                return nil
+
+                do {
+                    let (data, response) = try await self.session.data(from: url)
+                    guard !Task.isCancelled,
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty else {
+                        if hasFallback { self.markFailed(url) }
+                        continue
+                    }
+
+                    // Reject YouTube's tiny 120x90 grey "missing maxres" placeholder when higher fallback exists
+                    if hasFallback, let dims = DownsampledImageCache.pixelDimensions(data: data),
+                       dims.width <= 120 && dims.height <= 90 {
+                        self.markFailed(url)
+                        continue
+                    }
+
+                    guard let image = DownsampledImageCache.downsample(data: data, maxPixelSize: targetPixels) else {
+                        continue
+                    }
+                    let cost = Int(image.size.width * image.size.height * 4)
+                    self.cache.setObject(image, forKey: key, cost: cost)
+                    return image
+                } catch {
+                    continue
+                }
             }
+            return nil
         }
+    }
+
+    private static func pixelDimensions(data: Data) -> (width: Int, height: Int)? {
+        let opts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let src = CGImageSourceCreateWithData(data as CFData, opts),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        return (w, h)
     }
 
     private static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
@@ -371,10 +452,26 @@ final class DownsampledImageCache: @unchecked Sendable {
 }
 
 struct SafeThumbnailView: View {
-    let url: URL?
+    let urls: [URL]
     var fallbackIcon: String = "play.tv.fill"
-    var maxPixelSize: CGFloat = 420
+    var maxPixelSize: CGFloat = 1080
     @State private var image: UIImage?
+
+    init(url: URL?, fallbackIcon: String = "play.tv.fill", maxPixelSize: CGFloat = 1080) {
+        self.urls = url.map { [$0] } ?? []
+        self.fallbackIcon = fallbackIcon
+        self.maxPixelSize = maxPixelSize
+    }
+
+    init(urls: [URL], fallbackIcon: String = "play.tv.fill", maxPixelSize: CGFloat = 1080) {
+        self.urls = urls
+        self.fallbackIcon = fallbackIcon
+        self.maxPixelSize = maxPixelSize
+    }
+
+    private var taskKey: String {
+        "\(urls.first?.absoluteString ?? "none")_\(Int(maxPixelSize))"
+    }
 
     var body: some View {
         ZStack {
@@ -389,16 +486,16 @@ struct SafeThumbnailView: View {
                     .foregroundStyle(.secondary.opacity(0.6))
             }
         }
-        .task(id: url) {
-            guard let url = url else {
+        .task(id: taskKey) {
+            guard !urls.isEmpty else {
                 image = nil
                 return
             }
-            if let cached = DownsampledImageCache.shared.cachedImage(for: url) {
+            if let cached = DownsampledImageCache.shared.cachedImage(for: urls, maxPixelSize: maxPixelSize) {
                 image = cached
                 return
             }
-            image = await DownsampledImageCache.shared.loadImage(from: url, maxPixelSize: maxPixelSize)
+            image = await DownsampledImageCache.shared.loadBestImage(from: urls, maxPixelSize: maxPixelSize)
         }
     }
 }
@@ -421,7 +518,7 @@ struct ChannelAvatarView: View {
                 )
 
             if let urlStr = avatarURLString, let url = URL(string: urlStr) {
-                SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 160)
+                SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 240)
                     .frame(width: size, height: size)
                     .clipShape(Circle())
             }

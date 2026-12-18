@@ -685,7 +685,7 @@ struct KidsTubeRootView: View {
                                     HStack(spacing: 9) {
                                         Color(uiColor: .secondarySystemFill)
                                             .frame(width: 96, height: 54)
-                                            .overlay(SafeThumbnailView(url: item.video.thumbnailURL))
+                                            .overlay(SafeThumbnailView(urls: item.video.thumbnailCandidateURLs, maxPixelSize: 640))
                                             .clipped()
                                             .overlay(
                                                 Image(systemName: "play.fill")
@@ -950,7 +950,7 @@ struct KidsTubeRootView: View {
                                     HStack(spacing: 12) {
                                         Color(uiColor: .secondarySystemFill)
                                             .frame(width: 132, height: 74)
-                                            .overlay(SafeThumbnailView(url: vid.thumbnailURL))
+                                            .overlay(SafeThumbnailView(urls: vid.thumbnailCandidateURLs, maxPixelSize: 640))
                                             .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
@@ -1180,7 +1180,7 @@ private struct ChannelChipButton: View {
                                 .foregroundStyle(.white)
                         )
                     if let urlStr = avatarURL, let url = URL(string: urlStr) {
-                        SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 96)
+                        SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 180)
                             .frame(width: 24, height: 24)
                             .clipShape(Circle())
                     }
@@ -1221,7 +1221,7 @@ private struct KidsVideoCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Color(uiColor: .secondarySystemFill)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay(SafeThumbnailView(url: video.thumbnailURL))
+                    .overlay(SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 1080))
                     .clipped()
                     .overlay(
                         HStack(spacing: 3) {
@@ -1253,7 +1253,7 @@ private struct KidsVideoCard: View {
                                     .foregroundStyle(.white)
                             )
                         if let urlStr = channelAvatarURL, let url = URL(string: urlStr) {
-                            SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 120)
+                            SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 200)
                                 .frame(width: 32, height: 32)
                                 .clipShape(Circle())
                         }

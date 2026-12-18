@@ -323,6 +323,7 @@ private struct ParentChannelsManagerView: View {
     @State private var searchTask: Task<Void, Never>? = nil
     @State private var quickAddMode: ChannelModerationMode = .modeAAuto
     @State private var localFilter = ""
+    @State private var showReorderSheet = false
 
     // Inline manual Video / Playlist add per channel
     @State private var expandedAddChannelId: String? = nil
@@ -518,23 +519,41 @@ private struct ParentChannelsManagerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if hasNonDefaultChannels {
-                            Button {
-                                store.setAllChannelsToDefaultAutoMode()
-                            } label: {
-                                Text(store.language == .vi ? "Mặc định tất cả" : "Reset Default")
-                                    .font(.caption2.weight(.bold))
+                        HStack(spacing: 6) {
+                            if store.channels.count > 1 {
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    showReorderSheet = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.up.arrow.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                        Text(store.language == .vi ? "Sắp xếp" : "Reorder")
+                                            .font(.caption2.weight(.bold))
+                                    }
                                     .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(accent.opacity(0.14))
-                                    .foregroundStyle(accent)
+                                    .padding(.vertical, 5)
+                                    .background(BrandPalette.blue.opacity(0.14))
+                                    .foregroundStyle(BrandPalette.blue)
                                     .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                        } else {
-                            Text(store.lastSyncLabel)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+
+                            if hasNonDefaultChannels {
+                                Button {
+                                    store.setAllChannelsToDefaultAutoMode()
+                                } label: {
+                                    Text(store.language == .vi ? "Mặc định" : "Default")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(accent.opacity(0.14))
+                                        .foregroundStyle(accent)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                     .padding(.horizontal, 4)
@@ -800,6 +819,9 @@ private struct ParentChannelsManagerView: View {
             .padding(14)
         }
         .onAppear { quickAddMode = .modeAAuto }
+        .sheet(isPresented: $showReorderSheet) {
+            ChannelReorderSheet(store: store)
+        }
     }
 
     private func inlineKindPill(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -912,6 +934,163 @@ private struct ParentChannelsManagerView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Native Drag-and-Drop Channel Order Manager Sheet
+
+private struct ChannelReorderSheet: View {
+    @ObservedObject var store: KidsTubeStore
+    @Environment(\.dismiss) private var dismiss
+
+    private var accent: Color { store.festiveTheme.accentColor }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                // Quick-Sort Bar + Hint
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        quickSortPill(title: "A → Z", icon: "textformat.abc") {
+                            HapticFeedback.selectionChanged()
+                            withAnimation { store.sortChannelsAlphabetically() }
+                        }
+                        quickSortPill(title: store.language == .vi ? "Chủ đề" : "Topic", icon: "square.grid.2x2") {
+                            HapticFeedback.selectionChanged()
+                            withAnimation { store.sortChannelsByCategory() }
+                        }
+                        quickSortPill(title: store.language == .vi ? "Nhiều video" : "Videos", icon: "play.rectangle.fill") {
+                            HapticFeedback.selectionChanged()
+                            withAnimation { store.sortChannelsByVideoCount() }
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(accent)
+                        Text(
+                            store.language == .vi
+                                ? "Giữ & kéo biểu tượng 3 gạch hoặc bấm ↑ ↓ để đổi thứ tự hiển thị kênh cho bé."
+                                : "Drag the handle or tap ↑ ↓ to reorder channels shown to kids."
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(uiColor: .systemBackground))
+                .overlay(Divider().opacity(0.4), alignment: .bottom)
+
+                List {
+                    ForEach(Array(store.channels.enumerated()), id: \.element.id) { index, ch in
+                        HStack(spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 12, weight: .black, design: .rounded))
+                                .foregroundStyle(index == 0 ? .white : .secondary)
+                                .frame(width: 24, height: 24)
+                                .background(index == 0 ? accent : Color(uiColor: .secondarySystemFill))
+                                .clipShape(Circle())
+
+                            ChannelAvatarView(
+                                name: ch.name,
+                                colorHex: ch.avatarColorHex,
+                                avatarURLString: ch.avatarURL,
+                                size: 38
+                            )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ch.name)
+                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(ch.category.title(lang: store.language))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(ch.category.accentColor)
+                                    Text("• \(store.visibleVideoCount(for: ch))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Spacer(minLength: 4)
+
+                            HStack(spacing: 4) {
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    withAnimation { store.moveChannel(ch, by: -1) }
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(index == 0 ? Color.secondary.opacity(0.35) : .primary)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color(uiColor: .secondarySystemFill))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(index == 0)
+
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    withAnimation { store.moveChannel(ch, by: 1) }
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(index == store.channels.count - 1 ? Color.secondary.opacity(0.35) : .primary)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color(uiColor: .secondarySystemFill))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(index == store.channels.count - 1)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .onMove { source, destination in
+                        HapticFeedback.selectionChanged()
+                        store.moveChannels(fromOffsets: source, toOffset: destination)
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .environment(\.editMode, .constant(.active))
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(store.language == .vi ? "Sắp xếp thứ tự kênh" : "Reorder Channels")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        store.flushSaveNow()
+                        dismiss()
+                    } label: {
+                        Text(store.language == .vi ? "Xong" : "Done")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func quickSortPill(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                Text(title)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .foregroundStyle(.primary)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1235,7 +1414,7 @@ private struct ParentVideosManagerView: View {
                             HStack(spacing: 10) {
                                 Color(uiColor: .secondarySystemFill)
                                     .frame(width: 92, height: 52)
-                                    .overlay(SafeThumbnailView(url: vid.thumbnailURL))
+                                    .overlay(SafeThumbnailView(urls: vid.thumbnailCandidateURLs, maxPixelSize: 480))
                                     .clipped()
                                     .overlay(
                                         Group {

@@ -710,10 +710,14 @@ enum YouTubeSyncService {
               let raw = (thumbs.last?["url"] as? String) ?? (thumbs.first?["url"] as? String) else {
             return nil
         }
-        if raw.hasPrefix("//") {
-            return "https:\(raw)"
+        var resolved = raw.hasPrefix("//") ? "https:\(raw)" : raw
+        if resolved.contains("yt3.ggpht.com") || resolved.contains("yt3.googleusercontent.com") {
+            resolved = resolved
+                .replacingOccurrences(of: "=s68-", with: "=s240-")
+                .replacingOccurrences(of: "=s88-", with: "=s240-")
+                .replacingOccurrences(of: "=s176-", with: "=s240-")
         }
-        return raw
+        return resolved
     }
 
     private static let fallbackChannelRegex: NSRegularExpression? = try? NSRegularExpression(

@@ -989,6 +989,57 @@ final class KidsTubeStore: ObservableObject {
         )
     }
 
+    // MARK: - Channel Ordering (Synced Automatically Across Devices)
+
+    func moveChannels(fromOffsets source: IndexSet, toOffset destination: Int) {
+        channels.move(fromOffsets: source, toOffset: destination)
+        saveToDisk()
+    }
+
+    func moveChannel(_ channel: ManagedChannel, by delta: Int) {
+        guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < channels.count else { return }
+        let item = channels.remove(at: idx)
+        channels.insert(item, at: target)
+        saveToDisk()
+    }
+
+    func moveChannelToTop(_ channel: ManagedChannel) {
+        guard let idx = channels.firstIndex(where: { $0.id == channel.id }), idx > 0 else { return }
+        let item = channels.remove(at: idx)
+        channels.insert(item, at: 0)
+        saveToDisk()
+    }
+
+    func sortChannelsAlphabetically() {
+        channels.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        saveToDisk()
+        showToast(language == .vi ? "Đã sắp xếp kênh theo thứ tự A → Z." : "Sorted channels A → Z.", isError: false)
+    }
+
+    func sortChannelsByCategory() {
+        channels.sort { lhs, rhs in
+            if lhs.category != rhs.category {
+                return lhs.category.title(lang: language).localizedCaseInsensitiveCompare(rhs.category.title(lang: language)) == .orderedAscending
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        saveToDisk()
+        showToast(language == .vi ? "Đã nhóm kênh theo chủ đề." : "Grouped channels by topic.", isError: false)
+    }
+
+    func sortChannelsByVideoCount() {
+        channels.sort { lhs, rhs in
+            let lCount = visibleVideoCount(for: lhs)
+            let rCount = visibleVideoCount(for: rhs)
+            if lCount != rCount { return lCount > rCount }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        saveToDisk()
+        showToast(language == .vi ? "Đã sắp xếp kênh nhiều video lên đầu." : "Sorted by most videos.", isError: false)
+    }
+
     func setAllChannelsToDefaultAutoMode() {
         var changed = false
         for idx in channels.indices {

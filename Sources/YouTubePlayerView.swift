@@ -576,7 +576,7 @@ struct KidsPlayerOverlay: View {
                     // Smooth non-blocking loading cover while autoplay initializes (auto-hides fast)
                     if isStartingPlayback {
                         ZStack {
-                            SafeThumbnailView(url: video.thumbnailURL)
+                            SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 1080)
                                 .opacity(0.45)
                             Color.black.opacity(0.35)
                             ProgressView()
@@ -744,7 +744,7 @@ struct KidsPlayerOverlay: View {
                                 HStack(spacing: 12) {
                                     Color(uiColor: .secondarySystemFill)
                                         .frame(width: 144, height: 81)
-                                        .overlay(SafeThumbnailView(url: nextVid.thumbnailURL))
+                                        .overlay(SafeThumbnailView(urls: nextVid.thumbnailCandidateURLs, maxPixelSize: 640))
                                         .clipped()
                                         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
@@ -939,7 +939,7 @@ struct KidsPlayerOverlay: View {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Color(uiColor: .secondarySystemFill)
                                             .frame(width: 172, height: 97)
-                                            .overlay(SafeThumbnailView(url: nextVid.thumbnailURL))
+                                            .overlay(SafeThumbnailView(urls: nextVid.thumbnailCandidateURLs, maxPixelSize: 640))
                                             .clipped()
                                             .overlay(
                                                 Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)

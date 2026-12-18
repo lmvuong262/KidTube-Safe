@@ -350,7 +350,18 @@ struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
     }
 
     var thumbnailURL: URL? {
-        URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")
+        URL(string: "https://i.ytimg.com/vi/\(id)/maxresdefault.jpg")
+    }
+
+    /// Ordered high-to-standard YouTube thumbnail chain so Retina cards render sharp 720p HD
+    /// with seamless fallback for older videos lacking maxresdefault.
+    var thumbnailCandidateURLs: [URL] {
+        [
+            "https://i.ytimg.com/vi/\(id)/maxresdefault.jpg",
+            "https://i.ytimg.com/vi/\(id)/sddefault.jpg",
+            "https://i.ytimg.com/vi/\(id)/hqdefault.jpg",
+            "https://i.ytimg.com/vi/\(id)/mqdefault.jpg"
+        ].compactMap { URL(string: $0) }
     }
 }
 
