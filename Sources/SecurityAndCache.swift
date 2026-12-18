@@ -116,7 +116,7 @@ enum ParentalSecurityVault {
     }
 }
 
-// MARK: - Memory-Safe Downsampled Thumbnail Cache (iPad Air 2 2GB RAM Ready)
+// MARK: - Memory-Safe Downsampled Image Cache (iPad Air 2 2GB RAM Ready)
 
 final class DownsampledImageCache: @unchecked Sendable {
     static let shared = DownsampledImageCache()
@@ -125,7 +125,7 @@ final class DownsampledImageCache: @unchecked Sendable {
     private let session: URLSession
 
     private init() {
-        cache.countLimit = 72
+        cache.countLimit = 80
         cache.totalCostLimit = 18 * 1024 * 1024
 
         let config = URLSessionConfiguration.ephemeral
@@ -197,6 +197,8 @@ final class DownsampledImageCache: @unchecked Sendable {
 
 struct SafeThumbnailView: View {
     let url: URL?
+    var fallbackIcon: String = "play.tv.fill"
+    var maxPixelSize: CGFloat = 420
     @State private var image: UIImage?
 
     var body: some View {
@@ -207,8 +209,8 @@ struct SafeThumbnailView: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: "play.tv.fill")
-                    .font(.system(size: 24, weight: .semibold))
+                Image(systemName: fallbackIcon)
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.secondary.opacity(0.6))
             }
         }
@@ -221,7 +223,34 @@ struct SafeThumbnailView: View {
                 image = cached
                 return
             }
-            image = await DownsampledImageCache.shared.loadImage(from: url, maxPixelSize: 420)
+            image = await DownsampledImageCache.shared.loadImage(from: url, maxPixelSize: maxPixelSize)
         }
+    }
+}
+
+struct ChannelAvatarView: View {
+    let name: String
+    let colorHex: String
+    let avatarURLString: String?
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(ColorHex.color(from: colorHex))
+                .frame(width: size, height: size)
+                .overlay(
+                    Text(String(name.prefix(1)).uppercased())
+                        .font(.system(size: size * 0.44, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                )
+
+            if let urlStr = avatarURLString, let url = URL(string: urlStr) {
+                SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 160)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            }
+        }
+        .frame(width: size, height: size)
     }
 }

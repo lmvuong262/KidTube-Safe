@@ -1,7 +1,7 @@
 import SwiftUI
 import Combine
 
-// MARK: - Core App Store (Multi-Child Profiles, Mode A/B/C Moderation, Live Screen Time)
+// MARK: - Core App Store (Auto-Refresh, Auto-Categorize, Multi-Child, Live Screen Time)
 
 @MainActor
 final class KidsTubeStore: ObservableObject {
@@ -14,7 +14,13 @@ final class KidsTubeStore: ObservableObject {
     @Published var themeMode: AppThemeMode = .system
     @Published var language: AppLanguage = .vi
     @Published var biometricEnabled: Bool = true
-    @Published var defaultModerationMode: ChannelModerationMode = .modeBPending
+    @Published var defaultModerationMode: ChannelModerationMode = .modeAAuto
+
+    // Auto-Refresh & Auto-Categorize Controls
+    @Published var autoRefreshEnabled: Bool = true
+    @Published var autoRefreshIntervalMinutes: Int = 30
+    @Published var autoCategorizeEnabled: Bool = true
+    @Published var lastGlobalSyncAt: Date? = nil
 
     // Kids Mode Navigation & Filters
     @Published var selectedTab: KidsTab = .home
@@ -35,6 +41,7 @@ final class KidsTubeStore: ObservableObject {
     private let storeFileURL: URL
     private var toastDismissTask: Task<Void, Never>?
     private var screenTimeTimer: AnyCancellable?
+    private var autoRefreshTimer: AnyCancellable?
 
     init() {
         let fm = FileManager.default
@@ -46,7 +53,7 @@ final class KidsTubeStore: ObservableObject {
         loadFromDisk()
         refreshDailyCountersIfNeeded()
         evaluateScreenTimeLock()
-        startScreenTimeTicker()
+        startTimers()
     }
 
     static func todayStamp() -> String {
@@ -56,15 +63,11 @@ final class KidsTubeStore: ObservableObject {
         return formatter.string(from: Date())
     }
 
-    // MARK: - Active Child Computed Helpers
+    // MARK: - Active Child & Feed Computed Properties
 
     var activeChild: ChildProfile {
-        if let found = children.first(where: { $0.id == activeChildId }) {
-            return found
-        }
-        if let first = children.first {
-            return first
-        }
+        if let found = children.first(where: { $0.id == activeChildId }) { return found }
+        if let first = children.first { return first }
         return ChildProfile(
             id: "default-kid",
             nickname: "Bé yêu",
@@ -104,12 +107,8 @@ final class KidsTubeStore: ObservableObject {
     var filteredKidsVideos: [ManagedVideo] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return approvedVideosForActiveChild.filter { vid in
-            if let chId = selectedChannelId, vid.channelId != chId {
-                return false
-            }
-            if selectedCategory != .all, !vid.categories.contains(selectedCategory) {
-                return false
-            }
+            if let chId = selectedChannelId, vid.channelId != chId { return false }
+            if selectedCategory != .all, !vid.categories.contains(selectedCategory) { return false }
             if !q.isEmpty {
                 let hitTitle = vid.title.lowercased().contains(q)
                 let hitChannel = vid.channelName.lowercased().contains(q)
@@ -157,6 +156,26 @@ final class KidsTubeStore: ObservableObject {
             .sorted { $0.minutes > $1.minutes }
     }
 
+    var lastSyncLabel: String {
+        guard let date = lastGlobalSyncAt else {
+            return language == .vi ? "Chưa đồng bộ" : "Not synced yet"
+        }
+        let elapsed = Int(Date().timeIntervalSince(date))
+        if elapsed < 60 {
+            return language == .vi ? "Vừa cập nhật" : "Just updated"
+        } else if elapsed < 3600 {
+            let mins = elapsed / 60
+            return language == .vi ? "\(mins) phút trước" : "\(mins)m ago"
+        } else {
+            let hrs = elapsed / 3600
+            return language == .vi ? "\(hrs) giờ trước" : "\(hrs)h ago"
+        }
+    }
+
+    func channel(for id: String) -> ManagedChannel? {
+        channels.first(where: { $0.id == id })
+    }
+
     func channelColor(for channelId: String) -> Color {
         if let hex = channels.first(where: { $0.id == channelId })?.avatarColorHex {
             return ColorHex.color(from: hex)
@@ -164,8 +183,57 @@ final class KidsTubeStore: ObservableObject {
         return BrandPalette.red
     }
 
+    func channelAvatarURL(for channelId: String) -> String? {
+        channels.first(where: { $0.id == channelId })?.avatarURL
+    }
+
+    func isChannelAdded(_ channelId: String) -> Bool {
+        channels.contains(where: { $0.id == channelId })
+    }
+
     func isFavorite(_ videoId: String) -> Bool {
         activeChild.favoriteVideoIDs.contains(videoId)
+    }
+
+    // MARK: - Auto-Refresh Lifecycle
+
+    func performAutoRefreshIfNeeded(force: Bool = false) {
+        guard !isSyncing else { return }
+        if !force {
+            guard autoRefreshEnabled else { return }
+            if let last = lastGlobalSyncAt {
+                let minInterval = Double(max(5, autoRefreshIntervalMinutes) * 60)
+                if Date().timeIntervalSince(last) < minInterval {
+                    return
+                }
+            }
+        }
+        syncAllApprovedChannels(silent: !force)
+    }
+
+    func recategorizeAllVideos() {
+        var updatedCount = 0
+        for idx in videos.indices {
+            let vid = videos[idx]
+            let fallback = channels.first(where: { $0.id == vid.channelId })?.category ?? vid.primaryCategory
+            let newCats = VideoAutoCategorizer.classifyVideo(
+                title: vid.title,
+                description: vid.descriptionSnippet,
+                channelName: vid.channelName,
+                fallback: fallback
+            )
+            if videos[idx].categories != newCats {
+                videos[idx].categories = newCats
+                updatedCount += 1
+            }
+        }
+        saveToDisk()
+        showToast(
+            language == .vi
+                ? "Đã tự động phân loại lại \(videos.count) video (\(updatedCount) thay đổi)."
+                : "Auto-categorized \(videos.count) videos (\(updatedCount) updated).",
+            isError: false
+        )
     }
 
     // MARK: - Kids Actions
@@ -203,8 +271,7 @@ final class KidsTubeStore: ObservableObject {
         }
 
         let histKey = "\(activeChild.id)_\(video.id)"
-        let resume = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
-        activeResumeSeconds = resume
+        activeResumeSeconds = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
         activeVideo = video
         recordWatchStart(video: video)
     }
@@ -261,13 +328,19 @@ final class KidsTubeStore: ObservableObject {
         saveToDisk()
     }
 
-    // MARK: - Live Screen Time Engine
+    // MARK: - Live Screen Time & Periodic Auto-Refresh Timers
 
-    private func startScreenTimeTicker() {
+    private func startTimers() {
         screenTimeTimer = Timer.publish(every: 5, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 self?.tickScreenTime()
+            }
+
+        autoRefreshTimer = Timer.publish(every: 60, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                self?.performAutoRefreshIfNeeded(force: false)
             }
     }
 
@@ -336,7 +409,7 @@ final class KidsTubeStore: ObservableObject {
         if changed { saveToDisk() }
     }
 
-    // MARK: - Parent Management Actions
+    // MARK: - Parent Channel, Video & Profile Management
 
     func addChildProfile(nickname: String, avatarSymbol: String, avatarHex: String, ageBand: String, dailyLimitMinutes: Int) {
         let clean = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -406,6 +479,19 @@ final class KidsTubeStore: ObservableObject {
         showToast(language == .vi ? "Đã xóa lịch sử xem." : "Watch history cleared.", isError: false)
     }
 
+    func addChannelFromLiveSearch(_ result: YouTubeChannelSearchResult, moderationMode: ChannelModerationMode? = nil) {
+        addChannel(
+            channelId: result.id,
+            name: result.title,
+            handleOrUrl: result.handleOrUrl,
+            category: result.suggestedCategory,
+            ageRange: "4–10",
+            avatarColorHex: result.suggestedCategory.defaultColorHex,
+            avatarURL: result.avatarURL,
+            moderationMode: moderationMode ?? defaultModerationMode
+        )
+    }
+
     func addChannelFromPreset(_ preset: ChannelPreset) {
         addChannel(
             channelId: preset.channelId,
@@ -414,6 +500,7 @@ final class KidsTubeStore: ObservableObject {
             category: preset.category,
             ageRange: preset.ageRange,
             avatarColorHex: preset.avatarHex,
+            avatarURL: nil,
             moderationMode: defaultModerationMode
         )
     }
@@ -425,6 +512,7 @@ final class KidsTubeStore: ObservableObject {
         category: LearningCategory,
         ageRange: String = "4–10",
         avatarColorHex: String = "E52D27",
+        avatarURL: String? = nil,
         moderationMode: ChannelModerationMode? = nil
     ) {
         let cleanID = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -442,6 +530,7 @@ final class KidsTubeStore: ObservableObject {
             channels[idx].category = category
             channels[idx].status = .approved
             channels[idx].moderationMode = mode
+            if let avatarURL = avatarURL { channels[idx].avatarURL = avatarURL }
             saveToDisk()
             syncSingleChannel(channels[idx])
             return
@@ -453,6 +542,7 @@ final class KidsTubeStore: ObservableObject {
             handleOrUrl: handleOrUrl.trimmingCharacters(in: .whitespacesAndNewlines),
             category: category,
             avatarColorHex: avatarColorHex,
+            avatarURL: avatarURL,
             ageRange: ageRange,
             status: .approved,
             moderationMode: mode,
@@ -468,13 +558,16 @@ final class KidsTubeStore: ObservableObject {
         guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
         channels[idx].status = status
         if status == .locked {
-            if activeVideo?.channelId == channel.id {
-                activeVideo = nil
-            }
-            if selectedChannelId == channel.id {
-                selectedChannelId = nil
-            }
+            if activeVideo?.channelId == channel.id { activeVideo = nil }
+            if selectedChannelId == channel.id { selectedChannelId = nil }
         }
+        saveToDisk()
+    }
+
+    func setChannelCategory(_ channel: ManagedChannel, category: LearningCategory) {
+        guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
+        channels[idx].category = category
+        channels[idx].avatarColorHex = category.defaultColorHex
         saveToDisk()
     }
 
@@ -484,13 +577,18 @@ final class KidsTubeStore: ObservableObject {
         saveToDisk()
     }
 
+    func removeChannel(byId channelId: String) {
+        guard let ch = channels.first(where: { $0.id == channelId }) else { return }
+        removeChannel(ch)
+    }
+
     func removeChannel(_ channel: ManagedChannel) {
         channels.removeAll { $0.id == channel.id }
         videos.removeAll { $0.channelId == channel.id }
         if activeVideo?.channelId == channel.id { activeVideo = nil }
         if selectedChannelId == channel.id { selectedChannelId = nil }
         saveToDisk()
-        showToast(language == .vi ? "Đã xóa kênh \(channel.name)" : "Deleted \(channel.name)", isError: false)
+        showToast(language == .vi ? "Đã gỡ kênh \(channel.name)" : "Removed \(channel.name)", isError: false)
     }
 
     func setVideoStatus(_ video: ManagedVideo, status: VideoApprovalStatus) {
@@ -518,7 +616,7 @@ final class KidsTubeStore: ObservableObject {
         saveToDisk()
     }
 
-    func addManualVideo(urlOrId: String, title: String, category: LearningCategory, channelId: String?) {
+    func addManualVideo(urlOrId: String, title: String, category: LearningCategory?, channelId: String?) {
         guard let vid = YouTubeValidator.extractVideoID(from: urlOrId) else {
             showToast(language == .vi ? "Link hoặc ID video YouTube không hợp lệ." : "Invalid YouTube video URL or ID.", isError: true)
             return
@@ -531,12 +629,22 @@ final class KidsTubeStore: ObservableObject {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = cleanTitle.isEmpty ? (language == .vi ? "Video duyệt (\(ch.name))" : "Approved Video (\(ch.name))") : cleanTitle
 
+        let finalCats: [LearningCategory]
+        if let chosen = category, chosen != .all {
+            finalCats = [chosen]
+        } else if autoCategorizeEnabled {
+            finalCats = VideoAutoCategorizer.classifyVideo(title: finalTitle, channelName: ch.name, fallback: ch.category)
+        } else {
+            finalCats = [ch.category]
+        }
+
         let item = ManagedVideo(
             id: vid,
             channelId: ch.id,
             channelName: ch.name,
             title: finalTitle,
-            categories: [category],
+            descriptionSnippet: nil,
+            categories: finalCats,
             durationText: "HD",
             publishedText: KidsTubeStore.todayStamp(),
             status: .approved
@@ -544,12 +652,12 @@ final class KidsTubeStore: ObservableObject {
         videos.removeAll { $0.id == vid }
         videos.insert(item, at: 0)
         saveToDisk()
-        showToast(language == .vi ? "Đã duyệt & thêm video." : "Video approved & added.", isError: false)
+        showToast(language == .vi ? "Đã duyệt & phân loại video." : "Video approved & categorized.", isError: false)
     }
 
     func syncSingleChannel(_ channel: ManagedChannel) {
         guard channel.moderationMode != .modeCManual else {
-            showToast(language == .vi ? "\(channel.name) đang ở Chế độ C (chỉ video thủ công)." : "\(channel.name) is in Mode C (manual only).", isError: false)
+            showToast(language == .vi ? "\(channel.name) đang ở Chế độ C (thủ công)." : "\(channel.name) is in Mode C (manual only).", isError: false)
             return
         }
         Task {
@@ -557,24 +665,31 @@ final class KidsTubeStore: ObservableObject {
             defer { isSyncing = false }
             let defaultVidStatus: VideoApprovalStatus = (channel.moderationMode == .modeAAuto) ? .approved : .pending
             do {
-                let fetched = try await YouTubeSyncService.fetchLatestVideos(for: channel, defaultStatus: defaultVidStatus, limit: 15)
-                let newlyAdded = mergeVideos(fetched, forChannelId: channel.id)
+                let fetched = try await YouTubeSyncService.fetchLatestVideos(
+                    for: channel,
+                    defaultStatus: defaultVidStatus,
+                    autoCategorize: autoCategorizeEnabled,
+                    limit: 15
+                )
+                let newlyAdded = mergeVideos(fetched)
                 if let idx = channels.firstIndex(where: { $0.id == channel.id }) {
                     channels[idx].lastSyncedAt = Date()
                 }
+                lastGlobalSyncAt = Date()
                 saveToDisk()
+
                 if defaultVidStatus == .pending {
                     showToast(
                         language == .vi
-                            ? "Có \(newlyAdded) video mới từ \(channel.name) đang chờ phụ huynh duyệt."
-                            : "\(newlyAdded) new videos from \(channel.name) waiting for approval.",
+                            ? "Đã tải \(newlyAdded) video mới từ \(channel.name) (chờ duyệt)."
+                            : "Fetched \(newlyAdded) new videos from \(channel.name) (pending).",
                         isError: false
                     )
                 } else {
                     showToast(
                         language == .vi
-                            ? "Đã cập nhật \(newlyAdded) video mới từ \(channel.name)."
-                            : "Synced \(newlyAdded) new videos from \(channel.name).",
+                            ? "Đã cập nhật & phân loại \(newlyAdded) video mới từ \(channel.name)."
+                            : "Updated & categorized \(newlyAdded) new videos from \(channel.name).",
                         isError: false
                     )
                 }
@@ -584,10 +699,11 @@ final class KidsTubeStore: ObservableObject {
         }
     }
 
-    func syncAllApprovedChannels() {
+    func syncAllApprovedChannels(silent: Bool = false) {
         let targets = channels.filter { $0.status == .approved && $0.moderationMode != .modeCManual }
         guard !targets.isEmpty, !isSyncing else { return }
 
+        let shouldAutoCategorize = autoCategorizeEnabled
         Task {
             isSyncing = true
             defer { isSyncing = false }
@@ -597,7 +713,12 @@ final class KidsTubeStore: ObservableObject {
                 for ch in targets {
                     let status: VideoApprovalStatus = (ch.moderationMode == .modeAAuto) ? .approved : .pending
                     group.addTask {
-                        guard let list = try? await YouTubeSyncService.fetchLatestVideos(for: ch, defaultStatus: status, limit: 12) else {
+                        guard let list = try? await YouTubeSyncService.fetchLatestVideos(
+                            for: ch,
+                            defaultStatus: status,
+                            autoCategorize: shouldAutoCategorize,
+                            limit: 12
+                        ) else {
                             return nil
                         }
                         return (ch.id, list)
@@ -610,35 +731,46 @@ final class KidsTubeStore: ObservableObject {
 
             var addedTotal = 0
             for (chId, fetched) in results {
-                addedTotal += mergeVideos(fetched, forChannelId: chId)
+                addedTotal += mergeVideos(fetched)
                 if let idx = channels.firstIndex(where: { $0.id == chId }) {
                     channels[idx].lastSyncedAt = Date()
                 }
             }
+            lastGlobalSyncAt = Date()
             saveToDisk()
-            showToast(
-                language == .vi
-                    ? "Đã quét xong (\(addedTotal) video mới, \(pendingVideos.count) chờ duyệt)."
-                    : "Sync done (\(addedTotal) new, \(pendingVideos.count) pending).",
-                isError: false
-            )
+
+            if !silent || addedTotal > 0 {
+                showToast(
+                    language == .vi
+                        ? (addedTotal > 0 ? "Đã tự cập nhật & phân loại \(addedTotal) video mới." : "Danh sách video đã mới nhất.")
+                        : (addedTotal > 0 ? "Auto-refreshed & categorized \(addedTotal) new videos." : "Video feed is up to date."),
+                    isError: false
+                )
+            }
         }
     }
 
     @discardableResult
-    private func mergeVideos(_ incoming: [ManagedVideo], forChannelId channelId: String) -> Int {
+    private func mergeVideos(_ incoming: [ManagedVideo]) -> Int {
         let existingIDs = Set(videos.map { $0.id })
         let brandNew = incoming.filter { !existingIDs.contains($0.id) }
         guard !brandNew.isEmpty else { return 0 }
         videos.insert(contentsOf: brandNew, at: 0)
+        // Sort newest published first while preserving order
+        videos.sort { lhs, rhs in
+            if lhs.publishedText != rhs.publishedText {
+                return lhs.publishedText > rhs.publishedText
+            }
+            return lhs.title < rhs.title
+        }
         return brandNew.count
     }
 
-    // MARK: - Quick Family Sync Code (iPhone <-> iPad without external server)
+    // MARK: - Quick Family Sync Code (iPhone <-> iPad)
 
     func exportFamilySyncCode() -> String? {
         let payload = FamilyBackupPayload(
-            version: 1,
+            version: 2,
             children: children,
             activeChildId: activeChildId,
             channels: channels,
@@ -647,7 +779,11 @@ final class KidsTubeStore: ObservableObject {
             themeMode: themeMode,
             language: language,
             biometricEnabled: biometricEnabled,
-            defaultModerationMode: defaultModerationMode
+            defaultModerationMode: defaultModerationMode,
+            autoRefreshEnabled: autoRefreshEnabled,
+            autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
+            autoCategorizeEnabled: autoCategorizeEnabled,
+            lastGlobalSyncAt: lastGlobalSyncAt
         )
         guard let data = try? JSONEncoder().encode(payload) else { return nil }
         return data.base64EncodedString()
@@ -661,15 +797,7 @@ final class KidsTubeStore: ObservableObject {
             showToast(language == .vi ? "Mã đồng bộ không hợp lệ." : "Invalid sync code.", isError: true)
             return false
         }
-        self.children = payload.children
-        self.activeChildId = payload.activeChildId
-        self.channels = payload.channels
-        self.videos = payload.videos
-        self.history = payload.history
-        self.themeMode = payload.themeMode
-        self.language = payload.language
-        self.biometricEnabled = payload.biometricEnabled
-        self.defaultModerationMode = payload.defaultModerationMode
+        applyPayload(payload)
         evaluateScreenTimeLock()
         saveToDisk()
         showToast(language == .vi ? "Đã đồng bộ dữ liệu gia đình thành công!" : "Family data synced!", isError: false)
@@ -688,21 +816,29 @@ final class KidsTubeStore: ObservableObject {
         }
     }
 
-    // MARK: - Persistence (Encrypted File Protection on Device)
+    // MARK: - Persistence
+
+    private func applyPayload(_ payload: FamilyBackupPayload) {
+        self.children = payload.children
+        self.activeChildId = payload.activeChildId
+        self.channels = payload.channels
+        self.videos = payload.videos
+        self.history = payload.history
+        self.themeMode = payload.themeMode
+        self.language = payload.language
+        self.biometricEnabled = payload.biometricEnabled
+        self.defaultModerationMode = payload.defaultModerationMode
+        self.autoRefreshEnabled = payload.autoRefreshEnabled ?? true
+        self.autoRefreshIntervalMinutes = payload.autoRefreshIntervalMinutes ?? 30
+        self.autoCategorizeEnabled = payload.autoCategorizeEnabled ?? true
+        self.lastGlobalSyncAt = payload.lastGlobalSyncAt
+    }
 
     private func loadFromDisk() {
         if let data = try? Data(contentsOf: storeFileURL),
            let decoded = try? JSONDecoder().decode(FamilyBackupPayload.self, from: data),
            !decoded.children.isEmpty {
-            self.children = decoded.children
-            self.activeChildId = decoded.activeChildId
-            self.channels = decoded.channels
-            self.videos = decoded.videos
-            self.history = decoded.history
-            self.themeMode = decoded.themeMode
-            self.language = decoded.language
-            self.biometricEnabled = decoded.biometricEnabled
-            self.defaultModerationMode = decoded.defaultModerationMode
+            applyPayload(decoded)
             return
         }
 
@@ -729,13 +865,17 @@ final class KidsTubeStore: ObservableObject {
         self.themeMode = .system
         self.language = .vi
         self.biometricEnabled = true
-        self.defaultModerationMode = .modeBPending
+        self.defaultModerationMode = .modeAAuto
+        self.autoRefreshEnabled = true
+        self.autoRefreshIntervalMinutes = 30
+        self.autoCategorizeEnabled = true
+        self.lastGlobalSyncAt = nil
         saveToDisk()
     }
 
     func saveToDisk() {
         let payload = FamilyBackupPayload(
-            version: 1,
+            version: 2,
             children: children,
             activeChildId: activeChildId,
             channels: channels,
@@ -744,7 +884,11 @@ final class KidsTubeStore: ObservableObject {
             themeMode: themeMode,
             language: language,
             biometricEnabled: biometricEnabled,
-            defaultModerationMode: defaultModerationMode
+            defaultModerationMode: defaultModerationMode,
+            autoRefreshEnabled: autoRefreshEnabled,
+            autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
+            autoCategorizeEnabled: autoCategorizeEnabled,
+            lastGlobalSyncAt: lastGlobalSyncAt
         )
         guard let encoded = try? JSONEncoder().encode(payload) else { return }
         try? encoded.write(to: storeFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

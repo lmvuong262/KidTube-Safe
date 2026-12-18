@@ -297,7 +297,7 @@ struct KidsTubeRootView: View {
             }
 
             Button {
-                store.syncAllApprovedChannels()
+                store.syncAllApprovedChannels(silent: false)
             } label: {
                 Group {
                     if store.isSyncing {
@@ -419,6 +419,7 @@ struct KidsTubeRootView: View {
                                 title: store.language == .vi ? "Tất cả kênh" : "All Channels",
                                 initial: "★",
                                 color: BrandPalette.red,
+                                avatarURL: nil,
                                 isSelected: store.selectedChannelId == nil
                             ) {
                                 store.selectedChannelId = nil
@@ -429,6 +430,7 @@ struct KidsTubeRootView: View {
                                     title: ch.name,
                                     initial: String(ch.name.prefix(1)).uppercased(),
                                     color: ColorHex.color(from: ch.avatarColorHex),
+                                    avatarURL: ch.avatarURL,
                                     isSelected: store.selectedChannelId == ch.id
                                 ) {
                                     store.selectedChannelId = (store.selectedChannelId == ch.id) ? nil : ch.id
@@ -489,6 +491,7 @@ struct KidsTubeRootView: View {
                             KidsVideoCard(
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
+                                channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
                                 isFavorite: store.isFavorite(vid.id),
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -590,14 +593,12 @@ struct KidsTubeRootView: View {
                                 store.selectedTab = .home
                             } label: {
                                 VStack(spacing: 10) {
-                                    Circle()
-                                        .fill(ColorHex.color(from: ch.avatarColorHex))
-                                        .frame(width: 58, height: 58)
-                                        .overlay(
-                                            Text(String(ch.name.prefix(1)).uppercased())
-                                                .font(.system(size: 24, weight: .black, design: .rounded))
-                                                .foregroundStyle(.white)
-                                        )
+                                    ChannelAvatarView(
+                                        name: ch.name,
+                                        colorHex: ch.avatarColorHex,
+                                        avatarURLString: ch.avatarURL,
+                                        size: 58
+                                    )
 
                                     Text(ch.name)
                                         .font(.system(.subheadline, design: .rounded).weight(.bold))
@@ -654,6 +655,7 @@ struct KidsTubeRootView: View {
                             KidsVideoCard(
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
+                                channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
                                 isFavorite: true,
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -864,20 +866,28 @@ private struct ChannelChipButton: View {
     let title: String
     let initial: String
     let color: Color
+    let avatarURL: String?
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 22, height: 22)
-                    .overlay(
-                        Text(initial)
-                            .font(.system(size: 11, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                    )
+                ZStack {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 24, height: 24)
+                        .overlay(
+                            Text(initial)
+                                .font(.system(size: 11, weight: .black, design: .rounded))
+                                .foregroundStyle(.white)
+                        )
+                    if let urlStr = avatarURL, let url = URL(string: urlStr) {
+                        SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 96)
+                            .frame(width: 24, height: 24)
+                            .clipShape(Circle())
+                    }
+                }
                 Text(title)
                     .font(.system(.caption, design: .rounded).weight(isSelected ? .bold : .semibold))
                     .foregroundStyle(isSelected ? color : .primary)
@@ -900,6 +910,7 @@ private struct ChannelChipButton: View {
 private struct KidsVideoCard: View {
     let video: ManagedVideo
     let channelColor: Color
+    let channelAvatarURL: String?
     let isFavorite: Bool
     let language: AppLanguage
     let onToggleFav: () -> Void
@@ -926,14 +937,21 @@ private struct KidsVideoCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 HStack(alignment: .top, spacing: 9) {
-                    Circle()
-                        .fill(channelColor)
-                        .frame(width: 32, height: 32)
-                        .overlay(
-                            Text(String(video.channelName.prefix(1)).uppercased())
-                                .font(.system(size: 13, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                        )
+                    ZStack {
+                        Circle()
+                            .fill(channelColor)
+                            .frame(width: 32, height: 32)
+                            .overlay(
+                                Text(String(video.channelName.prefix(1)).uppercased())
+                                    .font(.system(size: 13, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                            )
+                        if let urlStr = channelAvatarURL, let url = URL(string: urlStr) {
+                            SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 120)
+                                .frame(width: 32, height: 32)
+                                .clipShape(Circle())
+                        }
+                    }
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(video.title)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - App Preferences & Brand Theme
+// MARK: - Brand Palette & Preferences
 
 enum BrandPalette {
     static let red = Color(red: 0.91, green: 0.12, blue: 0.17)
@@ -81,7 +81,7 @@ enum KidsTab: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Learning Categories (7 Core Domains)
+// MARK: - 7 Learning Categories
 
 enum LearningCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     case all
@@ -138,6 +138,19 @@ enum LearningCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var defaultColorHex: String {
+        switch self {
+        case .all: return "E52D27"
+        case .english: return "16A34A"
+        case .science: return "0D9488"
+        case .math: return "2563EB"
+        case .logic: return "7C3AED"
+        case .world: return "0284C7"
+        case .lifeSkills: return "EA580C"
+        case .creativity: return "DB2777"
+        }
+    }
+
     func subtopics(lang: AppLanguage) -> [String] {
         switch self {
         case .all: return []
@@ -173,7 +186,7 @@ enum LearningCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Child Profile & Moderation Models
+// MARK: - Child, Channel, Video & Live Search Models
 
 enum ChannelStatus: String, Codable, CaseIterable, Sendable {
     case approved
@@ -182,7 +195,7 @@ enum ChannelStatus: String, Codable, CaseIterable, Sendable {
 
     func title(lang: AppLanguage) -> String {
         switch self {
-        case .approved: return lang == .vi ? "Đã duyệt" : "Approved"
+        case .approved: return lang == .vi ? "Đang bật" : "Active"
         case .pending: return lang == .vi ? "Chờ duyệt" : "Pending"
         case .locked: return lang == .vi ? "Đang khóa" : "Locked"
         }
@@ -190,23 +203,23 @@ enum ChannelStatus: String, Codable, CaseIterable, Sendable {
 }
 
 enum ChannelModerationMode: String, Codable, CaseIterable, Sendable {
-    case modeAAuto      // Tự động duyệt video mới từ kênh đã duyệt
-    case modeBPending   // Mặc định: video mới vào hàng chờ phụ huynh duyệt
+    case modeAAuto      // Tự động duyệt & hiển thị video mới khi làm mới
+    case modeBPending   // Đưa video mới vào danh sách chờ phụ huynh duyệt
     case modeCManual    // Chỉ phát video phụ huynh thêm thủ công
 
     func title(lang: AppLanguage) -> String {
         switch self {
-        case .modeAAuto: return lang == .vi ? "Chế độ A: Tự duyệt video mới" : "Mode A: Auto-approve new videos"
-        case .modeBPending: return lang == .vi ? "Chế độ B: Chờ duyệt (Mặc định)" : "Mode B: Pending approval (Default)"
+        case .modeAAuto: return lang == .vi ? "Chế độ A: Tự hiện video mới" : "Mode A: Auto-publish new videos"
+        case .modeBPending: return lang == .vi ? "Chế độ B: Chờ phụ huynh duyệt" : "Mode B: Parent approval queue"
         case .modeCManual: return lang == .vi ? "Chế độ C: Chỉ video chọn thủ công" : "Mode C: Manual videos only"
         }
     }
 
     func shortTag(lang: AppLanguage) -> String {
         switch self {
-        case .modeAAuto: return lang == .vi ? "Chế độ A" : "Mode A"
-        case .modeBPending: return lang == .vi ? "Chế độ B" : "Mode B"
-        case .modeCManual: return lang == .vi ? "Chế độ C" : "Mode C"
+        case .modeAAuto: return lang == .vi ? "Tự duyệt (A)" : "Auto (A)"
+        case .modeBPending: return lang == .vi ? "Chờ duyệt (B)" : "Queue (B)"
+        case .modeCManual: return lang == .vi ? "Thủ công (C)" : "Manual (C)"
         }
     }
 }
@@ -225,15 +238,25 @@ enum VideoApprovalStatus: String, Codable, CaseIterable, Sendable {
     }
 }
 
+struct YouTubeChannelSearchResult: Identifiable, Equatable, Sendable {
+    let id: String // UC...
+    let title: String
+    let handleOrUrl: String
+    let subscriberText: String
+    let descriptionSnippet: String
+    let avatarURL: String?
+    let suggestedCategory: LearningCategory
+}
+
 struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var nickname: String
     var avatarSymbol: String
     var avatarColorHex: String
-    var ageBand: String // "3-5", "6-8", "9-12"
-    var dailyLimitMinutes: Int // 15, 30, 45, 60, 90, custom
-    var allowedStartHour: Int  // 0...23
-    var allowedEndHour: Int    // 1...24
+    var ageBand: String
+    var dailyLimitMinutes: Int
+    var allowedStartHour: Int
+    var allowedEndHour: Int
     var enforceTimeWindow: Bool
     var isPaused: Bool
     var watchedSecondsToday: Int
@@ -256,10 +279,11 @@ struct ManagedChannel: Identifiable, Codable, Equatable, Sendable {
     var handleOrUrl: String
     var category: LearningCategory
     var avatarColorHex: String
+    var avatarURL: String?
     var ageRange: String
     var status: ChannelStatus
     var moderationMode: ChannelModerationMode
-    var allowedChildIDs: [String] // Empty = all children in family
+    var allowedChildIDs: [String]
     var lastSyncedAt: Date?
 
     var rssURL: URL? {
@@ -274,6 +298,7 @@ struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
     let channelId: String
     var channelName: String
     var title: String
+    var descriptionSnippet: String?
     var categories: [LearningCategory]
     var durationText: String
     var publishedText: String
@@ -283,14 +308,13 @@ struct ManagedVideo: Identifiable, Codable, Equatable, Sendable {
         categories.first ?? .science
     }
 
-    // mqdefault.jpg is true 16:9 (320x180) with zero black letterbox bars & ultra-low RAM
     var thumbnailURL: URL? {
         URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")
     }
 }
 
 struct WatchHistoryEntry: Identifiable, Codable, Equatable, Sendable {
-    let id: String // "\(childId)_\(videoId)"
+    let id: String
     let childId: String
     let videoId: String
     var videoTitle: String
@@ -323,9 +347,13 @@ struct FamilyBackupPayload: Codable, Sendable {
     var language: AppLanguage
     var biometricEnabled: Bool
     var defaultModerationMode: ChannelModerationMode
+    var autoRefreshEnabled: Bool?
+    var autoRefreshIntervalMinutes: Int?
+    var autoCategorizeEnabled: Bool?
+    var lastGlobalSyncAt: Date?
 }
 
-// MARK: - Curated Starter Educational Catalog (Verified Real YouTube IDs)
+// MARK: - Curated Starter Educational Catalog
 
 enum CuratedCatalog {
     static let presets: [ChannelPreset] = [
@@ -341,21 +369,21 @@ enum CuratedCatalog {
 
     static func starterChannels() -> [ManagedChannel] {
         [
-            ManagedChannel(id: "UCZYTClx2T1of7BRZ86-8fow", name: "SciShow Kids", handleOrUrl: "https://www.youtube.com/@SciShowKids", category: .science, avatarColorHex: "0D9488", ageRange: "4–9", status: .approved, moderationMode: .modeBPending, allowedChildIDs: [], lastSyncedAt: nil),
-            ManagedChannel(id: "UC2dKp11Bf5_AcczMZTOrsiw", name: "Alphablocks", handleOrUrl: "https://www.youtube.com/channel/UC2dKp11Bf5_AcczMZTOrsiw", category: .english, avatarColorHex: "16A34A", ageRange: "3–7", status: .approved, moderationMode: .modeBPending, allowedChildIDs: [], lastSyncedAt: nil),
-            ManagedChannel(id: "UCsooa4yRKGN_zEE8iknghZA", name: "TED-Ed", handleOrUrl: "https://www.youtube.com/@TEDEd", category: .logic, avatarColorHex: "7C3AED", ageRange: "8–14", status: .approved, moderationMode: .modeBPending, allowedChildIDs: [], lastSyncedAt: nil),
-            ManagedChannel(id: "UCc_-hy0u9-oKlNdMKHBudcQ", name: "TheDadLab", handleOrUrl: "https://www.youtube.com/channel/UCc_-hy0u9-oKlNdMKHBudcQ", category: .creativity, avatarColorHex: "DB2777", ageRange: "3–8", status: .approved, moderationMode: .modeBPending, allowedChildIDs: [], lastSyncedAt: nil)
+            ManagedChannel(id: "UCZYTClx2T1of7BRZ86-8fow", name: "SciShow Kids", handleOrUrl: "https://www.youtube.com/@SciShowKids", category: .science, avatarColorHex: "0D9488", avatarURL: nil, ageRange: "4–9", status: .approved, moderationMode: .modeAAuto, allowedChildIDs: [], lastSyncedAt: nil),
+            ManagedChannel(id: "UC2dKp11Bf5_AcczMZTOrsiw", name: "Alphablocks", handleOrUrl: "https://www.youtube.com/channel/UC2dKp11Bf5_AcczMZTOrsiw", category: .english, avatarColorHex: "16A34A", avatarURL: nil, ageRange: "3–7", status: .approved, moderationMode: .modeAAuto, allowedChildIDs: [], lastSyncedAt: nil),
+            ManagedChannel(id: "UCsooa4yRKGN_zEE8iknghZA", name: "TED-Ed", handleOrUrl: "https://www.youtube.com/@TEDEd", category: .logic, avatarColorHex: "7C3AED", avatarURL: nil, ageRange: "8–14", status: .approved, moderationMode: .modeAAuto, allowedChildIDs: [], lastSyncedAt: nil),
+            ManagedChannel(id: "UCc_-hy0u9-oKlNdMKHBudcQ", name: "TheDadLab", handleOrUrl: "https://www.youtube.com/channel/UCc_-hy0u9-oKlNdMKHBudcQ", category: .creativity, avatarColorHex: "DB2777", avatarURL: nil, ageRange: "3–8", status: .approved, moderationMode: .modeAAuto, allowedChildIDs: [], lastSyncedAt: nil)
         ]
     }
 
     static func starterVideos() -> [ManagedVideo] {
         [
-            ManagedVideo(id: "1Q_4HXewiS0", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "4 Amazing Science Experiments for a Day Inside", categories: [.science, .creativity], durationText: "17:09", publishedText: "2020-12-28", status: .approved),
-            ManagedVideo(id: "hHQpiCrZSIc", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "The Amazing Science of Balloons", categories: [.science], durationText: "13:50", publishedText: "2023-12-04", status: .approved),
-            ManagedVideo(id: "xg4_gWt8N_Q", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "The Alphabet From A - Z | Phonics For Kids", categories: [.english], durationText: "02:35", publishedText: "2017-05-15", status: .approved),
-            ManagedVideo(id: "VxBEmaaSh1c", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "One Syllable Words | Phonics for Kids", categories: [.english], durationText: "23:07", publishedText: "2017-09-27", status: .approved),
-            ManagedVideo(id: "7yDmGnA8Hw0", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the bridge riddle?", categories: [.logic, .math], durationText: "03:50", publishedText: "2015-09-01", status: .approved),
-            ManagedVideo(id: "7Vd1dTBVbFg", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the passcode riddle?", categories: [.logic, .math], durationText: "04:08", publishedText: "2016-07-07", status: .approved)
+            ManagedVideo(id: "1Q_4HXewiS0", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "4 Amazing Science Experiments for a Day Inside", descriptionSnippet: "Fun science experiments kids can try at home.", categories: [.science, .creativity], durationText: "17:09", publishedText: "2020-12-28", status: .approved),
+            ManagedVideo(id: "hHQpiCrZSIc", channelId: "UCZYTClx2T1of7BRZ86-8fow", channelName: "SciShow Kids", title: "The Amazing Science of Balloons", descriptionSnippet: "Learn how air and balloons work with fun science.", categories: [.science], durationText: "13:50", publishedText: "2023-12-04", status: .approved),
+            ManagedVideo(id: "xg4_gWt8N_Q", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "The Alphabet From A - Z | Phonics For Kids", descriptionSnippet: "Learn to read with A to Z phonics songs.", categories: [.english], durationText: "02:35", publishedText: "2017-05-15", status: .approved),
+            ManagedVideo(id: "VxBEmaaSh1c", channelId: "UC2dKp11Bf5_AcczMZTOrsiw", channelName: "Alphablocks", title: "One Syllable Words | Phonics for Kids", descriptionSnippet: "Reading phonics and English words for children.", categories: [.english], durationText: "23:07", publishedText: "2017-09-27", status: .approved),
+            ManagedVideo(id: "7yDmGnA8Hw0", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the bridge riddle?", descriptionSnippet: "Classic logic and math puzzle for critical thinking.", categories: [.logic, .math], durationText: "03:50", publishedText: "2015-09-01", status: .approved),
+            ManagedVideo(id: "7Vd1dTBVbFg", channelId: "UCsooa4yRKGN_zEE8iknghZA", channelName: "TED-Ed", title: "Can you solve the passcode riddle?", descriptionSnippet: "Logic riddle to test problem solving.", categories: [.logic, .math], durationText: "04:08", publishedText: "2016-07-07", status: .approved)
         ]
     }
 }
