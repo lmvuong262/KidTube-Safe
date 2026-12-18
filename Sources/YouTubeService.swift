@@ -242,8 +242,8 @@ enum YouTubeSyncService {
             throw NSError(domain: "BapBoSync", code: -6, userInfo: [NSLocalizedDescriptionKey: "Kênh chưa phản hồi dữ liệu mới."])
         }
 
-        let rssById = Dictionary(uniqueKeysWithValues: rssEntries.map { ($0.videoId, $0) })
-        let catalogById = Dictionary(uniqueKeysWithValues: catalogItems.map { ($0.videoId, $0) })
+        let rssById = Dictionary(rssEntries.map { ($0.videoId, $0) }, uniquingKeysWith: { first, _ in first })
+        let catalogById = Dictionary(catalogItems.map { ($0.videoId, $0) }, uniquingKeysWith: { first, _ in first })
 
         var orderedIDs: [String] = []
         var seen = Set<String>()
@@ -637,7 +637,8 @@ enum YouTubeSyncService {
         return nil
     }
 
-    private static func extractContinuationToken(from node: Any) -> String? {
+    private static func extractContinuationToken(from node: Any, depth: Int = 0) -> String? {
+        guard depth < 48 else { return nil }
         if let dict = node as? [String: Any] {
             if let cir = dict["continuationItemRenderer"] as? [String: Any],
                let endpoint = cir["continuationEndpoint"] as? [String: Any],
@@ -647,13 +648,13 @@ enum YouTubeSyncService {
                 return token
             }
             for value in dict.values {
-                if let found = extractContinuationToken(from: value) {
+                if let found = extractContinuationToken(from: value, depth: depth + 1) {
                     return found
                 }
             }
         } else if let array = node as? [Any] {
             for element in array {
-                if let found = extractContinuationToken(from: element) {
+                if let found = extractContinuationToken(from: element, depth: depth + 1) {
                     return found
                 }
             }
@@ -665,9 +666,10 @@ enum YouTubeSyncService {
         from node: Any,
         into results: inout [ParsedYouTubeVideoItem],
         seen: inout Set<String>,
-        limit: Int
+        limit: Int,
+        depth: Int = 0
     ) {
-        guard results.count < limit else { return }
+        guard results.count < limit, depth < 48 else { return }
         if let dict = node as? [String: Any] {
             if let r = (dict["playlistVideoRenderer"] as? [String: Any])
                 ?? (dict["playlistPanelVideoRenderer"] as? [String: Any]) {
@@ -684,12 +686,12 @@ enum YouTubeSyncService {
                 return
             }
             for value in dict.values {
-                collectPlaylistVideoRenderers(from: value, into: &results, seen: &seen, limit: limit)
+                collectPlaylistVideoRenderers(from: value, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         } else if let array = node as? [Any] {
             for element in array {
-                collectPlaylistVideoRenderers(from: element, into: &results, seen: &seen, limit: limit)
+                collectPlaylistVideoRenderers(from: element, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         }
@@ -699,9 +701,10 @@ enum YouTubeSyncService {
         from node: Any,
         into results: inout [ParsedYouTubeVideoItem],
         seen: inout Set<String>,
-        limit: Int
+        limit: Int,
+        depth: Int = 0
     ) {
-        guard results.count < limit else { return }
+        guard results.count < limit, depth < 48 else { return }
         if let dict = node as? [String: Any] {
             if let r = (dict["videoRenderer"] as? [String: Any])
                 ?? (dict["gridVideoRenderer"] as? [String: Any])
@@ -719,12 +722,12 @@ enum YouTubeSyncService {
                 return
             }
             for value in dict.values {
-                collectChannelVideoRenderers(from: value, into: &results, seen: &seen, limit: limit)
+                collectChannelVideoRenderers(from: value, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         } else if let array = node as? [Any] {
             for element in array {
-                collectChannelVideoRenderers(from: element, into: &results, seen: &seen, limit: limit)
+                collectChannelVideoRenderers(from: element, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         }
@@ -784,21 +787,21 @@ enum YouTubeSyncService {
         )
     }
 
-    private static func findBadgeDurationText(in node: Any?) -> String? {
-        guard let node = node else { return nil }
+    private static func findBadgeDurationText(in node: Any?, depth: Int = 0) -> String? {
+        guard let node = node, depth < 32 else { return nil }
         if let dict = node as? [String: Any] {
             if let badge = dict["thumbnailBadgeViewModel"] as? [String: Any],
                let txt = badge["text"] as? String, !txt.isEmpty {
                 return txt
             }
             for value in dict.values {
-                if let found = findBadgeDurationText(in: value) {
+                if let found = findBadgeDurationText(in: value, depth: depth + 1) {
                     return found
                 }
             }
         } else if let array = node as? [Any] {
             for element in array {
-                if let found = findBadgeDurationText(in: element) {
+                if let found = findBadgeDurationText(in: element, depth: depth + 1) {
                     return found
                 }
             }
@@ -871,9 +874,10 @@ enum YouTubeSyncService {
         from node: Any,
         into results: inout [YouTubeChannelSearchResult],
         seen: inout Set<String>,
-        limit: Int
+        limit: Int,
+        depth: Int = 0
     ) {
-        guard results.count < limit else { return }
+        guard results.count < limit, depth < 48 else { return }
 
         if let dict = node as? [String: Any] {
             if let renderer = (dict["channelRenderer"] as? [String: Any]) ?? (dict["compactChannelRenderer"] as? [String: Any]) {
@@ -884,12 +888,12 @@ enum YouTubeSyncService {
                 return
             }
             for value in dict.values {
-                collectChannelRenderers(from: value, into: &results, seen: &seen, limit: limit)
+                collectChannelRenderers(from: value, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         } else if let array = node as? [Any] {
             for element in array {
-                collectChannelRenderers(from: element, into: &results, seen: &seen, limit: limit)
+                collectChannelRenderers(from: element, into: &results, seen: &seen, limit: limit, depth: depth + 1)
                 if results.count >= limit { return }
             }
         }

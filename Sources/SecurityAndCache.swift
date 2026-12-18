@@ -260,18 +260,18 @@ enum ParentalSecurityVault {
 // MARK: - Coalesced Memory-Safe Downsampled Image Cache (iPad Air 2 2GB RAM Ready)
 
 private actor ImageTaskCoalescer {
-    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
-    func run(for url: URL, operation: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
-        if let existing = inFlight[url] {
+    func run(for key: String, operation: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
+        if let existing = inFlight[key] {
             return await existing.value
         }
         let task = Task<UIImage?, Never> {
             await operation()
         }
-        inFlight[url] = task
+        inFlight[key] = task
         let result = await task.value
-        inFlight[url] = nil
+        inFlight[key] = nil
         return result
     }
 
@@ -377,7 +377,7 @@ final class DownsampledImageCache: @unchecked Sendable {
             return existing
         }
 
-        return await coalescer.run(for: primary) { [weak self] in
+        return await coalescer.run(for: key as String) { [weak self] in
             guard let self = self else { return nil }
             if let cached = self.cache.object(forKey: key) {
                 return cached

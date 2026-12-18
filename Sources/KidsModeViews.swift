@@ -924,7 +924,7 @@ struct KidsTubeRootView: View {
 
     private func historyView(width: CGFloat, usePadSplit: Bool) -> some View {
         let entries = store.historyForActiveChild
-        let videoMap = Dictionary(uniqueKeysWithValues: store.approvedVideosForActiveChild.map { ($0.id, $0) })
+        let videoMap = Dictionary(store.approvedVideosForActiveChild.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
                 ScrollOffsetAnchor()

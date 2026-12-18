@@ -522,11 +522,13 @@ struct KidsPlayerOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
+            let safeW = max(1, geo.size.width)
+            let safeH = max(1, geo.size.height)
+            let isLandscape = safeW > safeH
             let topBarHeight: CGFloat = 52
-            let portraitPlayerHeight = geo.size.width * 9.0 / 16.0
-            let fullScreenWidth = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
-            let fullScreenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
+            let fullScreenWidth = max(1, safeW + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing)
+            let fullScreenHeight = max(1, safeH + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
 
             ZStack(alignment: .top) {
                 Color.black.ignoresSafeArea()
@@ -593,7 +595,7 @@ struct KidsPlayerOverlay: View {
                     }
                 }
                 .frame(
-                    width: isLandscape ? fullScreenWidth : geo.size.width,
+                    width: isLandscape ? fullScreenWidth : safeW,
                     height: isLandscape ? fullScreenHeight : portraitPlayerHeight
                 )
                 .offset(y: isLandscape ? -geo.safeAreaInsets.top : topBarHeight)

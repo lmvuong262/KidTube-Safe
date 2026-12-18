@@ -71,6 +71,18 @@ final class KidsTubeStore: ObservableObject {
     private var autoRefreshTimer: AnyCancellable?
     private var isAppActive: Bool = true
     private var unsavedWatchTickCounter: Int = 0
+    private var activeSyncOps: Int = 0
+    private var isFullChannelSyncRunning: Bool = false
+
+    private func beginSyncOp() {
+        activeSyncOps += 1
+        isSyncing = true
+    }
+
+    private func endSyncOp() {
+        activeSyncOps = max(0, activeSyncOps - 1)
+        isSyncing = activeSyncOps > 0
+    }
 
     private static let dayStampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -231,7 +243,7 @@ final class KidsTubeStore: ObservableObject {
         let previousTheme = festiveTheme
 
         // 1. Always merge Watch History (latest timestamp per child+video)
-        var histMap = Dictionary(uniqueKeysWithValues: history.map { ($0.id, $0) })
+        var histMap = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.lastWatchedAt >= b.lastWatchedAt ? a : b })
         var histChanged = false
         for entry in incoming.history {
             if let existing = histMap[entry.id] {
@@ -253,7 +265,7 @@ final class KidsTubeStore: ObservableObject {
 
         // 2. Apply Settings / Channels / Videos / Profiles ONLY if remote settings revision is newer
         if shouldApplySettings {
-            let localChildMap = Dictionary(uniqueKeysWithValues: children.map { ($0.id, $0) })
+            let localChildMap = Dictionary(children.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var mergedChildren: [ChildProfile] = []
             for var remoteChild in incoming.children {
                 if let localChild = localChildMap[remoteChild.id] {
@@ -317,7 +329,7 @@ final class KidsTubeStore: ObservableObject {
             }
         } else {
             // Even if local settings are newer, still merge remote watch time & favorites for matching kids!
-            let remoteChildMap = Dictionary(uniqueKeysWithValues: incoming.children.map { ($0.id, $0) })
+            let remoteChildMap = Dictionary(incoming.children.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for idx in children.indices {
                 if let remoteChild = remoteChildMap[children[idx].id],
                    remoteChild.watchedDateStamp == children[idx].watchedDateStamp {
@@ -349,6 +361,7 @@ final class KidsTubeStore: ObservableObject {
         }
 
         if didMutateAny {
+            sanitizeState()
             evaluateScreenTimeLock()
             writeLocalOnlyToDisk()
             if shouldApplySettings {
@@ -427,7 +440,7 @@ final class KidsTubeStore: ObservableObject {
 
     var approvedVideosForActiveChild: [ManagedVideo] {
         let activeChannels = approvedChannelsForActiveChild
-        let channelsById = Dictionary(uniqueKeysWithValues: activeChannels.map { ($0.id, $0) })
+        let channelsById = Dictionary(activeChannels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let playlistRestrictedChannels = activeChannels.filter { $0.isRestrictedToPlaylists }
 
         return videos.filter { vid in
@@ -517,7 +530,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var continueWatchingVideos: [(video: ManagedVideo, position: Int)] {
-        let byId = Dictionary(uniqueKeysWithValues: approvedVideosForActiveChild.map { ($0.id, $0) })
+        let byId = Dictionary(approvedVideosForActiveChild.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return historyForActiveChild.compactMap { entry in
             guard entry.lastPositionSeconds >= 10, let vid = byId[entry.videoId] else { return nil }
             return (vid, entry.lastPositionSeconds)
@@ -1183,8 +1196,8 @@ final class KidsTubeStore: ObservableObject {
         }
 
         let targetChannel = channels[chIdx]
-        isSyncing = true
-        defer { isSyncing = false }
+        beginSyncOp()
+        defer { endSyncOp() }
 
         do {
             let fetched = try await YouTubeSyncService.fetchPlaylistVideos(
@@ -1193,9 +1206,17 @@ final class KidsTubeStore: ObservableObject {
                 autoCategorize: autoCategorizeEnabled,
                 limit: 150
             )
+            // Re-resolve channel index safely after await (prevents Index-out-of-range if channels changed during fetch!)
+            guard let freshIdx = channels.firstIndex(where: { $0.id == targetChannel.id }) else {
+                showToast(language == .vi ? "Kênh đã bị gỡ trước khi tải xong Playlist." : "Channel was removed.", isError: true)
+                return false
+            }
+
             let cleanCustom = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalTitle = cleanCustom.isEmpty ? fetched.title : cleanCustom
-            let videoIDs = fetched.videos.map { $0.id }
+            // Deduplicate videoIDs inside playlist preserving order
+            var seenPlIDs = Set<String>()
+            let videoIDs = fetched.videos.map { $0.id }.filter { seenPlIDs.insert($0).inserted }
 
             let managedPlaylist = ManagedPlaylist(
                 id: playlistId,
@@ -1205,16 +1226,16 @@ final class KidsTubeStore: ObservableObject {
                 lastSyncedAt: Date()
             )
 
-            var list = channels[chIdx].approvedPlaylists ?? []
+            var list = channels[freshIdx].approvedPlaylists ?? []
             if let existingIdx = list.firstIndex(where: { $0.id == playlistId }) {
                 list[existingIdx] = managedPlaylist
             } else {
                 list.insert(managedPlaylist, at: 0)
             }
-            channels[chIdx].approvedPlaylists = list
+            channels[freshIdx].approvedPlaylists = list
             // Automatically restrict this channel strictly to the added playlist(s)!
-            channels[chIdx].restrictToPlaylists = true
-            channels[chIdx].lastSyncedAt = Date()
+            channels[freshIdx].restrictToPlaylists = true
+            channels[freshIdx].lastSyncedAt = Date()
 
             _ = mergeVideos(fetched.videos, forcePlaylistApproval: true)
             lastGlobalSyncAt = Date()
@@ -1279,9 +1300,9 @@ final class KidsTubeStore: ObservableObject {
             showToast(language == .vi ? "\(channel.name) đang ở chế độ Thủ công." : "\(channel.name) is in Manual mode.", isError: false)
             return
         }
+        beginSyncOp()
         Task {
-            isSyncing = true
-            defer { isSyncing = false }
+            defer { endSyncOp() }
 
             // If channel is restricted to playlist(s), sync all attached playlists
             if channel.isRestrictedToPlaylists {
@@ -1356,12 +1377,17 @@ final class KidsTubeStore: ObservableObject {
 
     func syncAllApprovedChannels(silent: Bool = false) {
         let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
-        guard !targets.isEmpty, !isSyncing else { return }
+        guard !targets.isEmpty, !isFullChannelSyncRunning else { return }
 
+        // Set flags SYNCHRONOUSLY before spawning Task so rapid .onAppear + scenePhase(.active) never double-fire!
+        isFullChannelSyncRunning = true
+        beginSyncOp()
         let shouldAutoCategorize = autoCategorizeEnabled
         Task {
-            isSyncing = true
-            defer { isSyncing = false }
+            defer {
+                isFullChannelSyncRunning = false
+                endSyncOp()
+            }
 
             var channelResults: [(String, [ManagedVideo], [ManagedPlaylist]?)] = []
             await withTaskGroup(of: (String, [ManagedVideo], [ManagedPlaylist]?)?.self) { group in
@@ -1430,19 +1456,22 @@ final class KidsTubeStore: ObservableObject {
 
     @discardableResult
     private func mergeVideos(_ incoming: [ManagedVideo], forcePlaylistApproval: Bool = false) -> Int {
+        // First ensure existing `videos` has unique IDs
+        deduplicateVideosInPlace()
+
         var existingIndexById: [String: Int] = [:]
         for (idx, vid) in videos.enumerated() {
             existingIndexById[vid.id] = idx
         }
 
         var brandNew: [ManagedVideo] = []
+        var brandNewIndexById: [String: Int] = [:]
+
         for item in incoming {
             if let existingIdx = existingIndexById[item.id] {
-                // Update duration if we fetched a real timestamp
                 if !item.durationText.isEmpty && item.durationText != "HD" {
                     videos[existingIdx].durationText = item.durationText
                 }
-                // Clear stale false-positive Shorts flags from older builds
                 if item.isShort == false && videos[existingIdx].isShort == true {
                     videos[existingIdx].isShort = false
                 } else if item.isShort == true && videos[existingIdx].isShort != true {
@@ -1458,7 +1487,21 @@ final class KidsTubeStore: ObservableObject {
                         videos[existingIdx].isShort = false
                     }
                 }
+            } else if let newIdx = brandNewIndexById[item.id] {
+                // Video appeared in multiple playlists of the same batch — merge cleanly instead of duplicating!
+                if !item.durationText.isEmpty && item.durationText != "HD" {
+                    brandNew[newIdx].durationText = item.durationText
+                }
+                if let pid = item.playlistId {
+                    brandNew[newIdx].playlistId = pid
+                    brandNew[newIdx].isManualAdded = true
+                    if forcePlaylistApproval {
+                        brandNew[newIdx].status = .approved
+                        brandNew[newIdx].isShort = false
+                    }
+                }
             } else {
+                brandNewIndexById[item.id] = brandNew.count
                 brandNew.append(item)
             }
         }
@@ -1472,6 +1515,64 @@ final class KidsTubeStore: ObservableObject {
             return lhs.title < rhs.title
         }
         return brandNew.count
+    }
+
+    private func deduplicateVideosInPlace() {
+        var seen = Set<String>()
+        if videos.contains(where: { !seen.insert($0.id).inserted }) {
+            var unique: [ManagedVideo] = []
+            var kept = Set<String>()
+            for v in videos where kept.insert(v.id).inserted {
+                unique.append(v)
+            }
+            videos = unique
+        }
+    }
+
+    /// Self-heals any duplicate IDs in loaded local storage or remote synced payloads so UI / Dictionary lookups can NEVER crash.
+    private func sanitizeState() {
+        // 1. Deduplicate children
+        var seenKids = Set<String>()
+        children = children.filter { seenKids.insert($0.id).inserted }
+
+        // 2. Deduplicate channels & their playlists
+        var seenCh = Set<String>()
+        var cleanChannels: [ManagedChannel] = []
+        for var ch in channels where seenCh.insert(ch.id).inserted {
+            if let pls = ch.approvedPlaylists {
+                var seenPl = Set<String>()
+                var cleanPls: [ManagedPlaylist] = []
+                for var pl in pls where seenPl.insert(pl.id).inserted {
+                    var seenV = Set<String>()
+                    pl.videoIDs = pl.videoIDs.filter { seenV.insert($0).inserted }
+                    cleanPls.append(pl)
+                }
+                ch.approvedPlaylists = cleanPls.isEmpty ? nil : cleanPls
+            }
+            cleanChannels.append(ch)
+        }
+        channels = cleanChannels
+
+        // 3. Deduplicate videos
+        deduplicateVideosInPlace()
+
+        // 4. Deduplicate history keeping most recent entry
+        var histById: [String: WatchHistoryEntry] = [:]
+        for entry in history {
+            if let existing = histById[entry.id] {
+                if entry.lastWatchedAt > existing.lastWatchedAt {
+                    histById[entry.id] = entry
+                }
+            } else {
+                histById[entry.id] = entry
+            }
+        }
+        history = Array(histById.values.sorted { $0.lastWatchedAt > $1.lastWatchedAt }.prefix(120))
+
+        // 5. Ensure activeChildId points to a valid child
+        if !children.contains(where: { $0.id == activeChildId }), let first = children.first {
+            activeChildId = first.id
+        }
     }
 
     // MARK: - Quick Family Sync Code (iPhone <-> iPad)
@@ -1567,6 +1668,7 @@ final class KidsTubeStore: ObservableObject {
             hashV2: payload.syncedPinHashV2,
             salt: payload.syncedPinSalt
         )
+        sanitizeState()
     }
 
     private func loadFromDisk() {

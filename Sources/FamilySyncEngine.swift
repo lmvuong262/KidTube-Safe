@@ -22,7 +22,7 @@ struct FamilySyncConfiguration: Codable, Equatable, Sendable {
 
     var effectiveDeviceLabel: String {
         let clean = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty ? UIDevice.current.name : clean
+        return clean.isEmpty ? "Bắp Bơ TV" : clean
     }
 
     var isCloudConfigured: Bool {
@@ -31,6 +31,7 @@ struct FamilySyncConfiguration: Codable, Equatable, Sendable {
         return cloudSyncEnabled && u.hasPrefix("https://") && k.count >= 20 && normalizedKey.count >= 4
     }
 
+    @MainActor
     static func defaultConfig() -> FamilySyncConfiguration {
         let model = UIDevice.current.userInterfaceIdiom == .pad ? "iPad Bắp Bơ" : "iPhone Phụ huynh"
         return FamilySyncConfiguration(
@@ -67,8 +68,7 @@ struct FamilySyncConfiguration: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.autoSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoSyncEnabled) ?? true
         self.familySyncKey = try c.decodeIfPresent(String.self, forKey: .familySyncKey) ?? "BAPBO-HOME"
-        let fallbackModel = UIDevice.current.userInterfaceIdiom == .pad ? "iPad Bắp Bơ" : "iPhone Phụ huynh"
-        self.deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel) ?? fallbackModel
+        self.deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel) ?? "Thiết bị Bắp Bơ"
         self.cloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled) ?? false
         self.supabaseURL = try c.decodeIfPresent(String.self, forKey: .supabaseURL) ?? ""
         self.supabaseAnonKey = try c.decodeIfPresent(String.self, forKey: .supabaseAnonKey) ?? ""
@@ -111,7 +111,7 @@ struct FamilySyncSnapshot: Sendable {
     let activityUpdatedAt: Date
 
     var combinedRevision: Int {
-        settingsRevision * 10_000 + (activityRevision % 10_000)
+        settingsRevision * 100_000 + min(max(0, activityRevision), 99_999)
     }
 
     var latestTimestamp: Date {
@@ -207,6 +207,7 @@ enum FamilySyncConfigStore {
         return fresh
     }
 
+    @MainActor
     static func loadConfig() -> FamilySyncConfiguration {
         guard let raw = read(account: configAccount),
               let data = raw.data(using: .utf8),
@@ -285,11 +286,31 @@ private final class LocalWiFiMeshController: NSObject, @unchecked Sendable {
         super.init()
     }
 
+    private static func utf8BoundedPrefix(_ text: String, maxBytes: Int) -> String {
+        var result = ""
+        var byteCount = 0
+        for ch in text {
+            let s = String(ch)
+            let len = s.utf8.count
+            if byteCount + len > maxBytes { break }
+            result.append(ch)
+            byteCount += len
+        }
+        return result
+    }
+
     private static func makePeerID(name: String, deviceId: String) -> MCPeerID {
-        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(28))
-        let safeBase = clean.isEmpty ? "BapBoTV" : clean
-        let suffix = String(deviceId.prefix(4))
-        return MCPeerID(displayName: "\(safeBase)-\(suffix)")
+        let stripped = name
+            .components(separatedBy: .controlCharacters)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Apple MCPeerID strictly requires 1...63 UTF-8 bytes (throws NSInvalidArgumentException otherwise)
+        let boundedBase = utf8BoundedPrefix(stripped, maxBytes: 50)
+        let safeBase = boundedBase.isEmpty ? "BapBoTV" : boundedBase
+        let rawSuffix = String(deviceId.filter { $0.isLetter || $0.isNumber }.prefix(4))
+        let suffix = rawSuffix.isEmpty ? "0001" : rawSuffix
+        let finalDisplay = utf8BoundedPrefix("\(safeBase)-\(suffix)", maxBytes: 62)
+        return MCPeerID(displayName: finalDisplay.isEmpty ? "BapBoTV-0001" : finalDisplay)
     }
 
     func start(roomId: String, deviceName: String) {

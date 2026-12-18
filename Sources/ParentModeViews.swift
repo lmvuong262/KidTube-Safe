@@ -2447,12 +2447,17 @@ private struct ParentThemesAndSettingsView: View {
 
                 // Card 3: Smart Automation (Auto-Refresh, Auto-Categorize & Shorts)
                 VStack(spacing: 12) {
-                    Toggle(isOn: $store.autoRefreshEnabled) {
+                    Toggle(isOn: Binding(
+                        get: { store.autoRefreshEnabled },
+                        set: { val in
+                            store.autoRefreshEnabled = val
+                            store.saveToDisk()
+                        }
+                    )) {
                         Label(store.language == .vi ? "Tự làm mới video" : "Auto-Refresh", systemImage: "arrow.clockwise.circle.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     }
                     .tint(accent)
-                    .onChange(of: store.autoRefreshEnabled) { _ in store.saveToDisk() }
 
                     if store.autoRefreshEnabled {
                         HStack(spacing: 8) {
@@ -2477,12 +2482,17 @@ private struct ParentThemesAndSettingsView: View {
 
                     Divider()
 
-                    Toggle(isOn: $store.autoCategorizeEnabled) {
+                    Toggle(isOn: Binding(
+                        get: { store.autoCategorizeEnabled },
+                        set: { val in
+                            store.autoCategorizeEnabled = val
+                            store.saveToDisk()
+                        }
+                    )) {
                         Label(store.language == .vi ? "Tự phân loại" : "Auto-Categorize", systemImage: "sparkles")
                             .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     }
                     .tint(accent)
-                    .onChange(of: store.autoCategorizeEnabled) { _ in store.saveToDisk() }
 
                     Divider()
 
@@ -2502,12 +2512,17 @@ private struct ParentThemesAndSettingsView: View {
                 // Card 4: Security & Maintenance
                 VStack(spacing: 12) {
                     if ParentalSecurityVault.canUseBiometrics() {
-                        Toggle(isOn: $store.biometricEnabled) {
+                        Toggle(isOn: Binding(
+                            get: { store.biometricEnabled },
+                            set: { val in
+                                store.biometricEnabled = val
+                                store.saveToDisk()
+                            }
+                        )) {
                             Label(ParentalSecurityVault.biometricLabel(), systemImage: "faceid")
                                 .font(.system(.subheadline, design: .rounded).weight(.semibold))
                         }
                         .tint(accent)
-                        .onChange(of: store.biometricEnabled) { _ in store.saveToDisk() }
                         Divider()
                     }
 
