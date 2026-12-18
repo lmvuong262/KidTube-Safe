@@ -132,7 +132,7 @@ enum YouTubeSyncService {
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "KidsTubeSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Không thể kết nối tìm kiếm YouTube."])
+            throw NSError(domain: "BapBoSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Không thể kết nối tìm kiếm YouTube."])
         }
 
         if let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
@@ -153,7 +153,7 @@ enum YouTubeSyncService {
         let targetURL: URL?
         if let directUC = YouTubeValidator.extractChannelID(from: trimmed) {
             targetURL = URL(string: "https://www.youtube.com/channel/\(directUC)")
-        } else if let url = URL(string: trimmed), let scheme = url.scheme, scheme == "http" || scheme == "https" {
+        } else if let url = URL(string: trimmed), isAllowedYouTubeURL(url) {
             targetURL = url
         } else if trimmed.hasPrefix("@") {
             let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
@@ -163,14 +163,14 @@ enum YouTubeSyncService {
         }
 
         guard let finalURL = targetURL else {
-            throw NSError(domain: "KidsTubeSearch", code: -2, userInfo: [NSLocalizedDescriptionKey: "Link kênh không hợp lệ."])
+            throw NSError(domain: "BapBoSearch", code: -2, userInfo: [NSLocalizedDescriptionKey: "Chỉ hỗ trợ đường dẫn kênh YouTube hợp lệ."])
         }
 
         var req = URLRequest(url: finalURL)
         req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
         let (data, _) = try await session.data(for: req)
         guard let html = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "KidsTubeSearch", code: -3, userInfo: [NSLocalizedDescriptionKey: "Không đọc được trang kênh."])
+            throw NSError(domain: "BapBoSearch", code: -3, userInfo: [NSLocalizedDescriptionKey: "Không đọc được trang kênh."])
         }
 
         if let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]),
@@ -204,7 +204,7 @@ enum YouTubeSyncService {
             )
         }
 
-        throw NSError(domain: "KidsTubeSearch", code: -4, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy mã kênh (UC...)."])
+        throw NSError(domain: "BapBoSearch", code: -4, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy mã kênh (UC...)."])
     }
 
     // MARK: - RSS Feed Sync with Automatic Video Categorization
@@ -216,12 +216,12 @@ enum YouTubeSyncService {
         limit: Int = 15
     ) async throws -> [ManagedVideo] {
         guard let rssURL = channel.rssURL else {
-            throw NSError(domain: "KidsTubeSync", code: -5, userInfo: [NSLocalizedDescriptionKey: "URL RSS không hợp lệ."])
+            throw NSError(domain: "BapBoSync", code: -5, userInfo: [NSLocalizedDescriptionKey: "URL RSS không hợp lệ."])
         }
 
         let (data, response) = try await session.data(from: rssURL)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw NSError(domain: "KidsTubeSync", code: -6, userInfo: [NSLocalizedDescriptionKey: "Kênh chưa phản hồi dữ liệu mới."])
+            throw NSError(domain: "BapBoSync", code: -6, userInfo: [NSLocalizedDescriptionKey: "Kênh chưa phản hồi dữ liệu mới."])
         }
 
         let parsed = YouTubeRSSParser().parse(data: data).prefix(limit)
@@ -387,9 +387,23 @@ enum YouTubeSyncService {
         return raw
     }
 
+    private static let fallbackChannelRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #""channelId":"(UC[a-zA-Z0-9_-]{18,30})","title":\{"simpleText":"([^"]+)""#
+    )
+
+    private static func isAllowedYouTubeURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "youtube.com"
+            || host == "www.youtube.com"
+            || host == "m.youtube.com"
+            || host == "youtu.be"
+    }
+
     private static func fallbackRegexChannelSearch(html: String, limit: Int) -> [YouTubeChannelSearchResult] {
-        let pattern = #""channelId":"(UC[a-zA-Z0-9_-]{18,30})","title":\{"simpleText":"([^"]+)""#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = fallbackChannelRegex else { return [] }
         let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
         var results: [YouTubeChannelSearchResult] = []
         var seen = Set<String>()

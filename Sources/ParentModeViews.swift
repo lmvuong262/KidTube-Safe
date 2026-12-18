@@ -11,8 +11,10 @@ struct ParentAuthGateSheet: View {
     @State private var pinInput = ""
     @State private var confirmPinInput = ""
     @State private var isCreatingPIN = !ParentalSecurityVault.hasPIN
-    @State private var failedAttempts = 0
+    @State private var lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
     @State private var errorMessage: String? = nil
+
+    private let lockoutTicker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationView {
@@ -22,7 +24,7 @@ struct ParentAuthGateSheet: View {
                         Circle()
                             .fill(store.festiveTheme.accentColor.opacity(0.14))
                             .frame(width: 76, height: 76)
-                        Image(systemName: "lock.shield.fill")
+                        Image(systemName: lockoutSeconds > 0 ? "lock.fill" : "lock.shield.fill")
                             .font(.system(size: 34, weight: .bold))
                             .foregroundStyle(store.festiveTheme.accentColor)
                     }
@@ -39,6 +41,7 @@ struct ParentAuthGateSheet: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 210)
                         .multilineTextAlignment(.center)
+                        .disabled(lockoutSeconds > 0)
 
                     if isCreatingPIN {
                         SecureField(store.language == .vi ? "Nhập lại PIN" : "Confirm PIN", text: $confirmPinInput)
@@ -48,7 +51,13 @@ struct ParentAuthGateSheet: View {
                             .multilineTextAlignment(.center)
                     }
 
-                    if let err = errorMessage {
+                    if lockoutSeconds > 0 {
+                        let m = lockoutSeconds / 60
+                        let s = lockoutSeconds % 60
+                        Text(store.language == .vi ? String(format: "Tạm khóa %d:%02d", m, s) : String(format: "Locked %d:%02d", m, s))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(BrandPalette.red)
+                    } else if let err = errorMessage {
                         Text(err)
                             .font(.caption.weight(.bold))
                             .foregroundStyle(BrandPalette.red)
@@ -68,13 +77,13 @@ struct ParentAuthGateSheet: View {
                     .buttonStyle(.borderedProminent)
                     .tint(store.festiveTheme.accentColor)
                     .clipShape(Capsule())
-                    .disabled(failedAttempts >= 5)
+                    .disabled(lockoutSeconds > 0)
 
                     if !isCreatingPIN && store.biometricEnabled && ParentalSecurityVault.canUseBiometrics() {
                         Button {
                             Task {
                                 let ok = await ParentalSecurityVault.authenticateBiometrics(
-                                    reason: store.language == .vi ? "Mở Chế độ Phụ huynh KidsTube" : "Unlock Parent Mode"
+                                    reason: store.language == .vi ? "Mở Chế độ Phụ huynh Bắp Bơ TV" : "Unlock Parent Mode"
                                 )
                                 if ok { onUnlock() }
                             }
@@ -96,6 +105,11 @@ struct ParentAuthGateSheet: View {
                 .padding(24)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .onReceive(lockoutTicker) { _ in
+                if lockoutSeconds > 0 {
+                    lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
@@ -121,14 +135,16 @@ struct ParentAuthGateSheet: View {
             }
             if ParentalSecurityVault.savePIN(pinInput) { onUnlock() }
         } else {
-            if ParentalSecurityVault.verifyPIN(pinInput) {
+            switch ParentalSecurityVault.verifyPINWithLockout(pinInput) {
+            case .success:
                 onUnlock()
-            } else {
-                failedAttempts += 1
+            case .invalid(let remaining):
                 pinInput = ""
-                errorMessage = failedAttempts >= 5
-                    ? (store.language == .vi ? "Thử lại sau" : "Locked")
-                    : (store.language == .vi ? "Sai PIN (\(5 - failedAttempts))" : "Wrong (\(5 - failedAttempts))")
+                errorMessage = store.language == .vi ? "Sai PIN (còn \(remaining) lần)" : "Wrong PIN (\(remaining) left)"
+            case .locked(let seconds):
+                pinInput = ""
+                lockoutSeconds = seconds
+                errorMessage = nil
             }
         }
     }
@@ -249,7 +265,7 @@ struct ParentDashboardSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        store.saveToDisk()
+                        store.flushSaveNow()
                         dismiss()
                     } label: {
                         Text(store.language == .vi ? "Xong" : "Done")
@@ -281,7 +297,9 @@ private struct ParentChannelsManagerView: View {
         let q = localFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return store.channels }
         return store.channels.filter {
-            $0.name.lowercased().contains(q) || $0.category.title(lang: .vi).lowercased().contains(q)
+            $0.name.lowercased().contains(q)
+                || $0.category.title(lang: .vi).lowercased().contains(q)
+                || $0.category.title(lang: .en).lowercased().contains(q)
         }
     }
 
@@ -1318,10 +1336,8 @@ private struct ParentThemesAndSettingsView: View {
                                 }
                             } label: {
                                 ZStack(alignment: .topTrailing) {
-                                    VStack(spacing: 6) {
-                                        Image(systemName: theme.iconName)
-                                            .font(.system(size: 20, weight: .bold))
-                                            .foregroundStyle(.white)
+                                    VStack(spacing: 7) {
+                                        KidsTubeBrandMark(compact: true, theme: theme)
                                         Text(theme.title(lang: store.language))
                                             .font(.system(size: 11, weight: .heavy, design: .rounded))
                                             .foregroundStyle(.white)

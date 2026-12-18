@@ -100,6 +100,8 @@ enum VideoAutoCategorizer {
         )
     ]
 
+    private static let tokenSeparators = CharacterSet.alphanumerics.inverted
+
     static func classifyVideo(
         title: String,
         description: String? = nil,
@@ -110,18 +112,23 @@ enum VideoAutoCategorizer {
         let descNorm = normalize(String((description ?? "").prefix(360)))
         let channelNorm = normalize(channelName)
 
+        // Pre-tokenize once per video for O(1) short-keyword lookup
+        let titleTokens = Set(titleNorm.components(separatedBy: tokenSeparators))
+        let descTokens = Set(descNorm.components(separatedBy: tokenSeparators))
+        let channelTokens = Set(channelNorm.components(separatedBy: tokenSeparators))
+
         var scores: [LearningCategory: Int] = [:]
 
         for rule in rules {
             var score = 0
             for kw in rule.strong {
-                if containsKeyword(titleNorm, keyword: kw) { score += 4 }
-                if containsKeyword(descNorm, keyword: kw) { score += 2 }
-                if containsKeyword(channelNorm, keyword: kw) { score += 2 }
+                if matches(haystack: titleNorm, tokens: titleTokens, keyword: kw) { score += 4 }
+                if matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 2 }
+                if matches(haystack: channelNorm, tokens: channelTokens, keyword: kw) { score += 2 }
             }
             for kw in rule.regular {
-                if containsKeyword(titleNorm, keyword: kw) { score += 2 }
-                if containsKeyword(descNorm, keyword: kw) { score += 1 }
+                if matches(haystack: titleNorm, tokens: titleTokens, keyword: kw) { score += 2 }
+                if matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 1 }
             }
             if score > 0 {
                 scores[rule.category] = score
@@ -142,7 +149,6 @@ enum VideoAutoCategorizer {
         var result: [LearningCategory] = [top.key]
         if sorted.count >= 2 {
             let second = sorted[1]
-            // Keep secondary category when it is strongly relevant as well
             if second.value >= 3 && second.value * 2 >= top.value {
                 result.append(second.key)
             }
@@ -164,13 +170,10 @@ enum VideoAutoCategorizer {
         return " \(folded) "
     }
 
-    private static func containsKeyword(_ haystack: String, keyword: String) -> Bool {
-        // Multi-word phrases match directly; short single words check boundaries to avoid false positives
+    private static func matches(haystack: String, tokens: Set<String>, keyword: String) -> Bool {
         if keyword.contains(" ") || keyword.count >= 5 {
             return haystack.contains(keyword)
         }
-        let separators = CharacterSet.alphanumerics.inverted
-        let tokens = haystack.components(separatedBy: separators)
         return tokens.contains(keyword)
     }
 }

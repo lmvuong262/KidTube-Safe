@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Combine
 
 // MARK: - Core App Store (Auto-Refresh, Auto-Categorize, Multi-Child, Live Screen Time)
@@ -42,16 +43,31 @@ final class KidsTubeStore: ObservableObject {
     @Published var toastIsError: Bool = false
 
     private let storeFileURL: URL
+    private let legacyStoreFileURL: URL
+    private let persistenceQueue = DispatchQueue(label: "com.minhvuongtech.bapbotv.persistence", qos: .utility)
+    private var pendingSaveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var screenTimeTimer: AnyCancellable?
     private var autoRefreshTimer: AnyCancellable?
+    private var isAppActive: Bool = true
+    private var unsavedWatchTickCounter: Int = 0
+
+    private static let dayStampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     init() {
         let fm = FileManager.default
         let baseDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-        let appDir = baseDir.appendingPathComponent("KidsTube", isDirectory: true)
+        let appDir = baseDir.appendingPathComponent("BapBoTV", isDirectory: true)
         try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
-        self.storeFileURL = appDir.appendingPathComponent("kidstube_data_v1.json")
+        self.storeFileURL = appDir.appendingPathComponent("bapbotv_data_v2.json")
+        self.legacyStoreFileURL = baseDir
+            .appendingPathComponent("KidsTube", isDirectory: true)
+            .appendingPathComponent("kidstube_data_v1.json")
 
         loadFromDisk()
         refreshDailyCountersIfNeeded()
@@ -60,10 +76,14 @@ final class KidsTubeStore: ObservableObject {
     }
 
     static func todayStamp() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        dayStampFormatter.string(from: Date())
+    }
+
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        if !active {
+            flushSaveNow()
+        }
     }
 
     // MARK: - Active Child & Feed Computed Properties
@@ -116,6 +136,14 @@ final class KidsTubeStore: ObservableObject {
     func setFestiveTheme(_ theme: FestiveTheme) {
         festiveTheme = theme
         saveToDisk()
+        applyHomeScreenAppIcon(for: theme)
+    }
+
+    private func applyHomeScreenAppIcon(for theme: FestiveTheme) {
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        let targetName = theme.alternateIconName
+        guard UIApplication.shared.alternateIconName != targetName else { return }
+        UIApplication.shared.setAlternateIconName(targetName) { _ in }
     }
 
     func setAllowShorts(_ enabled: Bool) {
@@ -306,7 +334,8 @@ final class KidsTubeStore: ObservableObject {
 
     func closePlayer() {
         activeVideo = nil
-        saveToDisk()
+        unsavedWatchTickCounter = 0
+        flushSaveNow()
     }
 
     func playNextApprovedVideo(after current: ManagedVideo) {
@@ -373,6 +402,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     private func tickScreenTime() {
+        guard isAppActive else { return }
         refreshDailyCountersIfNeeded()
         if let playing = activeVideo,
            let idx = children.firstIndex(where: { $0.id == activeChild.id }) {
@@ -382,7 +412,11 @@ final class KidsTubeStore: ObservableObject {
                 history[hIdx].watchedSeconds += 5
                 history[hIdx].lastWatchedAt = Date()
             }
-            saveToDisk()
+            unsavedWatchTickCounter += 1
+            if unsavedWatchTickCounter >= 6 { // Persist watch ticks every 30s instead of every 5s
+                unsavedWatchTickCounter = 0
+                saveToDisk()
+            }
         }
         evaluateScreenTimeLock()
     }
@@ -895,9 +929,17 @@ final class KidsTubeStore: ObservableObject {
             return
         }
 
-        let starterKid = ChildProfile(
+        if let legacyData = try? Data(contentsOf: legacyStoreFileURL),
+           let decoded = try? JSONDecoder().decode(FamilyBackupPayload.self, from: legacyData),
+           !decoded.children.isEmpty {
+            applyPayload(decoded)
+            flushSaveNow()
+            return
+        }
+
+        let bapProfile = ChildProfile(
             id: UUID().uuidString,
-            nickname: "Bé yêu",
+            nickname: "Bắp",
             avatarSymbol: "face.smiling.fill",
             avatarColorHex: "E52D27",
             ageBand: "6-8",
@@ -910,8 +952,23 @@ final class KidsTubeStore: ObservableObject {
             watchedDateStamp: KidsTubeStore.todayStamp(),
             favoriteVideoIDs: []
         )
-        self.children = [starterKid]
-        self.activeChildId = starterKid.id
+        let boProfile = ChildProfile(
+            id: UUID().uuidString,
+            nickname: "Bơ",
+            avatarSymbol: "hare.fill",
+            avatarColorHex: "2563EB",
+            ageBand: "3-5",
+            dailyLimitMinutes: 45,
+            allowedStartHour: 7,
+            allowedEndHour: 21,
+            enforceTimeWindow: false,
+            isPaused: false,
+            watchedSecondsToday: 0,
+            watchedDateStamp: KidsTubeStore.todayStamp(),
+            favoriteVideoIDs: []
+        )
+        self.children = [bapProfile, boProfile]
+        self.activeChildId = bapProfile.id
         self.channels = CuratedCatalog.starterChannels()
         self.videos = CuratedCatalog.starterVideos()
         self.history = []
@@ -929,8 +986,8 @@ final class KidsTubeStore: ObservableObject {
         saveToDisk()
     }
 
-    func saveToDisk() {
-        let payload = FamilyBackupPayload(
+    private func makeBackupPayload() -> FamilyBackupPayload {
+        FamilyBackupPayload(
             version: 2,
             children: children,
             activeChildId: activeChildId,
@@ -949,7 +1006,30 @@ final class KidsTubeStore: ObservableObject {
             themeEffectsEnabled: themeEffectsEnabled,
             lastGlobalSyncAt: lastGlobalSyncAt
         )
-        guard let encoded = try? JSONEncoder().encode(payload) else { return }
-        try? encoded.write(to: storeFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func saveToDisk() {
+        pendingSaveTask?.cancel()
+        let snapshot = makeBackupPayload()
+        let url = storeFileURL
+        pendingSaveTask = Task {
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            guard !Task.isCancelled else { return }
+            self.writePayloadInBackground(snapshot, to: url)
+        }
+    }
+
+    func flushSaveNow() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        let snapshot = makeBackupPayload()
+        writePayloadInBackground(snapshot, to: storeFileURL)
+    }
+
+    private func writePayloadInBackground(_ payload: FamilyBackupPayload, to url: URL) {
+        persistenceQueue.async {
+            guard let encoded = try? JSONEncoder().encode(payload) else { return }
+            try? encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 }

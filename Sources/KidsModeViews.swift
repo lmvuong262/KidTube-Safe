@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Scroll Offset Tracker for Full-Content Immersion Mode (iOS 15+ Safe)
 
@@ -41,6 +42,12 @@ struct KidsTubeRootView: View {
     @State private var lastScrollY: CGFloat = 0
     @State private var isPadSidebarCollapsed = false
 
+    // Swipeable bottom navigation bar state
+    @Namespace private var bottomNavNamespace
+    @State private var navDragStartTab: KidsTab? = nil
+    @State private var navDidScrubChange = false
+    @State private var navIsDragging = false
+
     private var isPadRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass == .regular
     }
@@ -67,10 +74,17 @@ struct KidsTubeRootView: View {
             let sidebarWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 212 : 0
 
             ZStack {
+                // Layer 1: Themed Ambient Gradient Backdrop
                 store.festiveTheme.backgroundGradient(for: colorScheme)
                     .ignoresSafeArea()
 
-                // Main Content Layer (Full-Content Edge-to-Edge)
+                // Layer 2: Seasonal Backdrop Artwork (Moon, Branches, Waves, Nebula — behind cards)
+                FestiveBackdropAtmosphere(theme: store.festiveTheme)
+
+                // Layer 3: Realistic Falling / Floating Effects STRICTLY BEHIND Video Cards!
+                FestiveParticlesOverlay(theme: store.festiveTheme, isActive: shouldAnimateParticles)
+
+                // Layer 4: Main Content Layer (Opaque Cards Sit Cleanly Above Effects)
                 if usePadSplit {
                     HStack(spacing: 0) {
                         if !isPadSidebarCollapsed {
@@ -96,9 +110,6 @@ struct KidsTubeRootView: View {
                     .zIndex(4)
                 }
 
-                // Lightweight Festive Particle Overlay (Zero CPU when video playing)
-                FestiveParticlesOverlay(theme: store.festiveTheme, isActive: shouldAnimateParticles)
-                    .zIndex(5)
 
                 if store.isTimeLimitLocked {
                     TimeLimitLockedView(store: store) {
@@ -164,8 +175,17 @@ struct KidsTubeRootView: View {
             return
         }
 
+        if offset >= 0 {
+            if isChromeHidden {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    isChromeHidden = false
+                }
+            }
+            lastScrollY = 0
+            return
+        }
         let delta = offset - lastScrollY
-        if abs(delta) < 6 { return }
+        if abs(delta) < 8 { return }
 
         if delta < -14 && offset < -48 && !isChromeHidden {
             withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
@@ -193,7 +213,7 @@ struct KidsTubeRootView: View {
     private var iPadSidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                KidsTubeBrandMark(compact: false, accentColor: activeAccent, badgeIcon: store.festiveTheme.hasParticles ? store.festiveTheme.iconName : nil)
+                KidsTubeBrandMark(compact: false, theme: store.festiveTheme)
                 Spacer()
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -414,11 +434,7 @@ struct KidsTubeRootView: View {
                     store.selectedChannelId = nil
                     store.searchQuery = ""
                 } label: {
-                    KidsTubeBrandMark(
-                        compact: isCompactHeight,
-                        accentColor: activeAccent,
-                        badgeIcon: store.festiveTheme.hasParticles ? store.festiveTheme.iconName : nil
-                    )
+                    KidsTubeBrandMark(compact: isCompactHeight, theme: store.festiveTheme)
                 }
                 .buttonStyle(.plain)
             }
@@ -547,7 +563,13 @@ struct KidsTubeRootView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, isCompactHeight ? 6 : 8)
         .background(.ultraThinMaterial)
-        .overlay(Divider().opacity(0.3), alignment: .bottom)
+        .overlay(
+            VStack(spacing: 0) {
+                Divider().opacity(0.28)
+                FestiveHeaderGarland(theme: store.festiveTheme)
+            },
+            alignment: .bottom
+        )
     }
 
     private var searchFieldRow: some View {
@@ -691,7 +713,8 @@ struct KidsTubeRootView: View {
                                         .frame(width: 132, alignment: .leading)
                                     }
                                     .padding(7)
-                                    .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                    .background(Color(uiColor: .systemBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
                                 }
@@ -713,7 +736,7 @@ struct KidsTubeRootView: View {
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
                                 channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
-                                themeAccent: activeAccent,
+                                theme: store.festiveTheme,
                                 isFavorite: store.isFavorite(vid.id),
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -774,7 +797,8 @@ struct KidsTubeRootView: View {
                                 }
                             }
                             .padding(14)
-                            .background(Color(uiColor: .systemBackground).opacity(0.95))
+                            .background(Color(uiColor: .systemBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                         }
@@ -837,7 +861,8 @@ struct KidsTubeRootView: View {
                                 }
                                 .padding(14)
                                 .frame(maxWidth: .infinity)
-                                .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                .background(Color(uiColor: .systemBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                             }
@@ -879,7 +904,7 @@ struct KidsTubeRootView: View {
                                 video: vid,
                                 channelColor: store.channelColor(for: vid.channelId),
                                 channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
-                                themeAccent: activeAccent,
+                                theme: store.festiveTheme,
                                 isFavorite: true,
                                 language: store.language,
                                 onToggleFav: { store.toggleFavorite(vid) },
@@ -950,7 +975,8 @@ struct KidsTubeRootView: View {
                                         Spacer()
                                     }
                                     .padding(9)
-                                    .background(Color(uiColor: .systemBackground).opacity(0.95))
+                                    .background(Color(uiColor: .systemBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
@@ -965,40 +991,114 @@ struct KidsTubeRootView: View {
         }
     }
 
-    // MARK: - Modern Floating Glass Bottom Bar (iPhone)
+    // MARK: - Modern Swipeable Floating Glass Bottom Bar (Tap + Swipe/Scrub + Haptics)
 
     private var floatingBottomNavBar: some View {
-        HStack(spacing: 4) {
-            ForEach(KidsTab.allCases) { tab in
-                let active = store.selectedTab == tab
-                Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                        store.selectedTab = tab
-                        resetChromeForTabSwitch()
+        let tabs = KidsTab.allCases
+        return GeometryReader { barGeo in
+            let horizontalInset: CGFloat = 8
+            let innerWidth = max(1, barGeo.size.width - horizontalInset * 2)
+
+            HStack(spacing: 4) {
+                ForEach(tabs) { tab in
+                    let active = store.selectedTab == tab
+                    Button {
+                        selectBottomTab(tab, withHaptic: true)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: active ? 20 : 18, weight: active ? .bold : .semibold))
+                                .scaleEffect(active && navIsDragging ? 1.08 : 1.0)
+                            Text(tab.title(lang: store.language))
+                                .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            ZStack {
+                                if active {
+                                    Capsule()
+                                        .fill(activeAccent.opacity(navIsDragging ? 0.22 : 0.15))
+                                        .matchedGeometryEffect(id: "floatingActiveTabPill", in: bottomNavNamespace)
+                                }
+                            }
+                        )
+                        .foregroundStyle(active ? activeAccent : .secondary)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: active ? 20 : 18, weight: active ? .bold : .semibold))
-                        Text(tab.title(lang: store.language))
-                            .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(active ? activeAccent.opacity(0.14) : Color.clear)
-                    .foregroundStyle(active ? activeAccent : .secondary)
-                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, horizontalInset)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            .overlay(
+                Capsule().stroke(
+                    LinearGradient(
+                        colors: store.festiveTheme.cardBorderColors,
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    lineWidth: store.festiveTheme == .classic ? 0.9 : 1.6
+                )
+            )
+            .clipShape(Capsule())
+            .shadow(color: activeAccent.opacity(store.festiveTheme == .classic ? 0.12 : 0.24), radius: 14, y: 5)
+            .contentShape(Capsule())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard abs(value.translation.width) >= abs(value.translation.height) * 0.85 else { return }
+                        if navDragStartTab == nil {
+                            navDragStartTab = store.selectedTab
+                            navDidScrubChange = false
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                navIsDragging = true
+                            }
+                        }
+                        let localX = min(max(0, value.location.x - horizontalInset), innerWidth - 1)
+                        let idx = min(tabs.count - 1, max(0, Int((localX / innerWidth) * CGFloat(tabs.count))))
+                        let targetTab = tabs[idx]
+                        if targetTab != store.selectedTab {
+                            navDidScrubChange = true
+                            selectBottomTab(targetTab, withHaptic: true)
+                        }
+                    }
+                    .onEnded { value in
+                        defer {
+                            navDragStartTab = nil
+                            navDidScrubChange = false
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                                navIsDragging = false
+                            }
+                        }
+                        guard !navDidScrubChange,
+                              abs(value.translation.width) > 22,
+                              abs(value.translation.width) > abs(value.translation.height),
+                              let currentIdx = tabs.firstIndex(of: store.selectedTab) else {
+                            return
+                        }
+                        let step = value.translation.width > 0 ? 1 : -1
+                        let nextIdx = min(tabs.count - 1, max(0, currentIdx + step))
+                        if nextIdx != currentIdx {
+                            selectBottomTab(tabs[nextIdx], withHaptic: true)
+                        }
+                    }
+            )
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.ultraThinMaterial)
-        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-        .clipShape(Capsule())
-        .shadow(color: Color.black.opacity(0.12), radius: 14, y: 5)
+        .frame(height: 58)
+    }
+
+    private func selectBottomTab(_ tab: KidsTab, withHaptic: Bool) {
+        guard store.selectedTab != tab else { return }
+        if withHaptic {
+            HapticFeedback.selectionChanged()
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+            store.selectedTab = tab
+            resetChromeForTabSwitch()
+        }
     }
 
     private var emptySearchOrFeedView: some View {
@@ -1042,47 +1142,6 @@ struct KidsTubeRootView: View {
 }
 
 // MARK: - Modern Visual Components
-
-struct KidsTubeBrandMark: View {
-    let compact: Bool
-    var accentColor: Color = BrandPalette.red
-    var badgeIcon: String? = nil
-
-    var body: some View {
-        HStack(spacing: 7) {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(accentColor)
-                        .frame(width: compact ? 32 : 36, height: compact ? 24 : 26)
-                    HStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(.white)
-                            .frame(width: 3.5, height: compact ? 12 : 13)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: compact ? 10 : 11, weight: .black))
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                if let icon = badgeIcon {
-                    Image(systemName: icon)
-                        .font(.system(size: 9, weight: .black))
-                        .foregroundStyle(BrandPalette.softYellow)
-                        .offset(x: 4, y: -4)
-                }
-            }
-
-            if !compact {
-                Text("KidsTube")
-                    .font(.system(size: 19, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-        }
-    }
-}
 
 struct ChildAvatarBadge: View {
     let child: ChildProfile
@@ -1149,11 +1208,13 @@ private struct KidsVideoCard: View {
     let video: ManagedVideo
     let channelColor: Color
     let channelAvatarURL: String?
-    let themeAccent: Color
+    let theme: FestiveTheme
     let isFavorite: Bool
     let language: AppLanguage
     let onToggleFav: () -> Void
     let onTap: () -> Void
+
+    private var themeAccent: Color { theme.accentColor }
 
     var body: some View {
         Button(action: onTap) {
@@ -1235,9 +1296,20 @@ private struct KidsVideoCard: View {
             }
             .padding(9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color(uiColor: .systemBackground).opacity(0.96))
+            .background(Color(uiColor: .systemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: theme.cardBorderColors,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: theme == .classic ? 0.7 : 1.5
+                    )
+            )
             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-            .shadow(color: Color.black.opacity(0.06), radius: 8, y: 3)
+            .shadow(color: theme.accentColor.opacity(theme == .classic ? 0.06 : 0.14), radius: 9, y: 4)
         }
         .buttonStyle(.plain)
     }

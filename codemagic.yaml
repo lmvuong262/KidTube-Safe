@@ -1,6 +1,6 @@
 workflows:
-  kidstube-ios-ipados-ipa:
-    name: Build KidsTube (.ipa for iPhone & iPadOS 15+)
+  bapbotv-ios-ipados-ipa:
+    name: Build BapBoTV (.ipa for iPhone & iPadOS 15+)
     max_build_duration: 30
     instance_type: mac_mini_m2
     environment:
@@ -18,19 +18,19 @@ workflows:
         script: |
           set -e
           xcodebuild clean archive \
-            -project KidsTube.xcodeproj \
-            -scheme KidsTube \
+            -project BapBoTV.xcodeproj \
+            -scheme BapBoTV \
             -destination 'generic/platform=iOS' \
-            -archivePath build/KidsTube.xcarchive \
+            -archivePath build/BapBoTV.xcarchive \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-          APP_PATH="build/KidsTube.xcarchive/Products/Applications/KidsTube.app"
+          APP_PATH="build/BapBoTV.xcarchive/Products/Applications/BapBoTV.app"
           test -d "$APP_PATH"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
-          zip -qry ../../KidsTube-iOS-iPadOS15.ipa Payload
+          zip -qry ../../BapBoTV-iOS-iPadOS15.ipa Payload
     artifacts:
-      - KidsTube-iOS-iPadOS15.ipa
+      - BapBoTV-iOS-iPadOS15.ipa

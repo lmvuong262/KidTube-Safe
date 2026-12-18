@@ -5,15 +5,64 @@ import CryptoKit
 import LocalAuthentication
 import ImageIO
 
-// MARK: - Keychain Hashed PIN Storage (Never Plaintext)
+// MARK: - Reusable Haptic Feedback Engine (Zero Per-Gesture Allocations)
+
+@MainActor
+enum HapticFeedback {
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+    private static let lightImpactGenerator = UIImpactFeedbackGenerator(style: .light)
+
+    static func selectionChanged() {
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
+    }
+
+    static func impactLight() {
+        lightImpactGenerator.impactOccurred()
+        lightImpactGenerator.prepare()
+    }
+}
+
+// MARK: - Hardened Keychain PIN Storage (Stretched HMAC-SHA256 + Persistent Lockout)
+
+enum PINVerifyResult: Equatable {
+    case success
+    case invalid(remainingAttempts: Int)
+    case locked(remainingSeconds: Int)
+}
 
 enum ParentalSecurityVault {
-    private static let service = "com.minhvuongtech.kidstube.security"
-    private static let pinHashAccount = "parental_pin_hash_v1"
+    private static let service = "com.minhvuongtech.bapbotv.security"
+    private static let legacyService = "com.minhvuongtech.kidstube.security"
+
+    private static let pinHashV2Account = "parental_pin_hash_v2"
+    private static let pinHashV1Account = "parental_pin_hash_v1"
     private static let pinSaltAccount = "parental_pin_salt_v1"
+    private static let failedAttemptsAccount = "parental_pin_failed_attempts_v1"
+    private static let lockedUntilAccount = "parental_pin_locked_until_v1"
+
+    private static let maxFailedAttempts = 5
+    private static let lockoutDurationSeconds: TimeInterval = 300 // 5 minutes
+    private static let stretchIterations = 10_000
 
     static var hasPIN: Bool {
-        readKeychainString(account: pinHashAccount) != nil
+        readKeychainString(account: pinHashV2Account, service: service) != nil
+            || readKeychainString(account: pinHashV1Account, service: service) != nil
+            || readKeychainString(account: pinHashV1Account, service: legacyService) != nil
+    }
+
+    static func remainingLockoutSeconds() -> Int {
+        guard let raw = readKeychainString(account: lockedUntilAccount, service: service),
+              let ts = Double(raw) else {
+            return 0
+        }
+        let rem = Int(ceil(ts - Date().timeIntervalSince1970))
+        if rem <= 0 {
+            deleteKeychainItem(account: lockedUntilAccount, service: service)
+            deleteKeychainItem(account: failedAttemptsAccount, service: service)
+            return 0
+        }
+        return rem
     }
 
     static func savePIN(_ pin: String) -> Bool {
@@ -22,24 +71,64 @@ enum ParentalSecurityVault {
             return false
         }
         let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let hash = sha256Hex("\(salt):\(trimmed)")
-        let s1 = writeKeychainString(salt, account: pinSaltAccount)
-        let s2 = writeKeychainString(hash, account: pinHashAccount)
+            + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let hash = stretchedDigestHex(pin: trimmed, salt: salt)
+        let s1 = writeKeychainString(salt, account: pinSaltAccount, service: service)
+        let s2 = writeKeychainString(hash, account: pinHashV2Account, service: service)
+        if s1 && s2 {
+            deleteKeychainItem(account: pinHashV1Account, service: service)
+            deleteKeychainItem(account: failedAttemptsAccount, service: service)
+            deleteKeychainItem(account: lockedUntilAccount, service: service)
+        }
         return s1 && s2
     }
 
-    static func verifyPIN(_ pin: String) -> Bool {
-        guard let salt = readKeychainString(account: pinSaltAccount),
-              let expectedHash = readKeychainString(account: pinHashAccount) else {
-            return false
+    static func verifyPINWithLockout(_ pin: String) -> PINVerifyResult {
+        let lockRem = remainingLockoutSeconds()
+        if lockRem > 0 {
+            return .locked(remainingSeconds: lockRem)
         }
-        let candidate = sha256Hex("\(salt):\(pin.trimmingCharacters(in: .whitespacesAndNewlines))")
-        return candidate == expectedHash
+
+        let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        var matched = false
+
+        // 1. Verify v2 key-stretched hash
+        if let salt = readKeychainString(account: pinSaltAccount, service: service),
+           let expectedV2 = readKeychainString(account: pinHashV2Account, service: service) {
+            let candidate = stretchedDigestHex(pin: trimmed, salt: salt)
+            matched = constantTimeEquals(candidate, expectedV2)
+        }
+        // 2. Fallback & auto-upgrade v1 hash (from earlier BapBoTV/KidsTube install)
+        else if let legacy = readLegacyHashAndSalt() {
+            let candidateV1 = legacySha256Hex("\(legacy.salt):\(trimmed)")
+            if constantTimeEquals(candidateV1, legacy.hash) {
+                matched = true
+                _ = savePIN(trimmed)
+            }
+        }
+
+        if matched {
+            deleteKeychainItem(account: failedAttemptsAccount, service: service)
+            deleteKeychainItem(account: lockedUntilAccount, service: service)
+            return .success
+        }
+
+        let prevAttempts = Int(readKeychainString(account: failedAttemptsAccount, service: service) ?? "0") ?? 0
+        let newAttempts = prevAttempts + 1
+        _ = writeKeychainString(String(newAttempts), account: failedAttemptsAccount, service: service)
+
+        if newAttempts >= maxFailedAttempts {
+            let unlockAt = Date().timeIntervalSince1970 + lockoutDurationSeconds
+            _ = writeKeychainString(String(unlockAt), account: lockedUntilAccount, service: service)
+            return .locked(remainingSeconds: Int(lockoutDurationSeconds))
+        }
+
+        return .invalid(remainingAttempts: max(0, maxFailedAttempts - newAttempts))
     }
 
-    static func clearPIN() {
-        deleteKeychainItem(account: pinHashAccount)
-        deleteKeychainItem(account: pinSaltAccount)
+    static func clearLockoutOnBiometricSuccess() {
+        deleteKeychainItem(account: failedAttemptsAccount, service: service)
+        deleteKeychainItem(account: lockedUntilAccount, service: service)
     }
 
     static func canUseBiometrics() -> Bool {
@@ -67,19 +156,53 @@ enum ParentalSecurityVault {
         }
         return await withCheckedContinuation { continuation in
             context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, _ in
+                if success {
+                    clearLockoutOnBiometricSuccess()
+                }
                 continuation.resume(returning: success)
             }
         }
     }
 
-    private static func sha256Hex(_ input: String) -> String {
+    private static func readLegacyHashAndSalt() -> (hash: String, salt: String)? {
+        for svc in [service, legacyService] {
+            if let salt = readKeychainString(account: pinSaltAccount, service: svc),
+               let hash = readKeychainString(account: pinHashV1Account, service: svc) {
+                return (hash, salt)
+            }
+        }
+        return nil
+    }
+
+    private static func stretchedDigestHex(pin: String, salt: String) -> String {
+        let key = SymmetricKey(data: Data(salt.utf8))
+        var state = Data("\(salt):\(pin)".utf8)
+        for _ in 0..<stretchIterations {
+            let mac = HMAC<SHA256>.authenticationCode(for: state, using: key)
+            state = Data(mac)
+        }
+        return state.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func legacySha256Hex(_ input: String) -> String {
         let digest = SHA256.hash(data: Data(input.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func writeKeychainString(_ value: String, account: String) -> Bool {
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count {
+            diff |= (a[i] ^ b[i])
+        }
+        return diff == 0
+    }
+
+    private static func writeKeychainString(_ value: String, account: String, service: String) -> Bool {
         let data = Data(value.utf8)
-        deleteKeychainItem(account: account)
+        deleteKeychainItem(account: account, service: service)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -90,7 +213,7 @@ enum ParentalSecurityVault {
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func readKeychainString(account: String) -> String? {
+    private static func readKeychainString(account: String, service: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -106,7 +229,7 @@ enum ParentalSecurityVault {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func deleteKeychainItem(account: String) {
+    private static func deleteKeychainItem(account: String, service: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -116,13 +239,38 @@ enum ParentalSecurityVault {
     }
 }
 
-// MARK: - Memory-Safe Downsampled Image Cache (iPad Air 2 2GB RAM Ready)
+// MARK: - Coalesced Memory-Safe Downsampled Image Cache (iPad Air 2 2GB RAM Ready)
+
+private actor ImageTaskCoalescer {
+    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+
+    func run(for url: URL, operation: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
+        if let existing = inFlight[url] {
+            return await existing.value
+        }
+        let task = Task<UIImage?, Never> {
+            await operation()
+        }
+        inFlight[url] = task
+        let result = await task.value
+        inFlight[url] = nil
+        return result
+    }
+
+    func cancelAll() {
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
+    }
+}
 
 final class DownsampledImageCache: @unchecked Sendable {
     static let shared = DownsampledImageCache()
 
     private let cache = NSCache<NSURL, UIImage>()
     private let session: URLSession
+    private let coalescer = ImageTaskCoalescer()
 
     private init() {
         cache.countLimit = 80
@@ -148,6 +296,9 @@ final class DownsampledImageCache: @unchecked Sendable {
 
     func clearCache() {
         cache.removeAllObjects()
+        Task {
+            await coalescer.cancelAll()
+        }
     }
 
     func cachedImage(for url: URL) -> UIImage? {
@@ -160,20 +311,26 @@ final class DownsampledImageCache: @unchecked Sendable {
             return existing
         }
 
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard !Task.isCancelled,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty,
-                  let image = DownsampledImageCache.downsample(data: data, maxPixelSize: maxPixelSize) else {
+        return await coalescer.run(for: url) { [weak self] in
+            guard let self = self else { return nil }
+            if let cached = self.cache.object(forKey: key) {
+                return cached
+            }
+            do {
+                let (data, response) = try await self.session.data(from: url)
+                guard !Task.isCancelled,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !data.isEmpty,
+                      let image = DownsampledImageCache.downsample(data: data, maxPixelSize: maxPixelSize) else {
+                    return nil
+                }
+                let cost = Int(image.size.width * image.size.height * 4)
+                self.cache.setObject(image, forKey: key, cost: cost)
+                return image
+            } catch {
                 return nil
             }
-            let cost = Int(image.size.width * image.size.height * 4)
-            cache.setObject(image, forKey: key, cost: cost)
-            return image
-        } catch {
-            return nil
         }
     }
 

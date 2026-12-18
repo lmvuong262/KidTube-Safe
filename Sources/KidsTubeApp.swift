@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct KidsTubeApp: App {
+struct BapBoTVApp: App {
     @StateObject private var store = KidsTubeStore()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -9,13 +9,20 @@ struct KidsTubeApp: App {
         WindowGroup {
             KidsTubeRootView(store: store)
                 .onAppear {
+                    store.setAppActive(true)
                     store.performAutoRefreshIfNeeded(force: false)
                 }
                 .onChange(of: scenePhase) { phase in
-                    if phase == .active {
+                    switch phase {
+                    case .active:
+                        store.setAppActive(true)
                         store.refreshDailyCountersIfNeeded()
                         store.evaluateScreenTimeLock()
                         store.performAutoRefreshIfNeeded(force: false)
+                    case .inactive, .background:
+                        store.setAppActive(false)
+                    @unknown default:
+                        break
                     }
                 }
         }
