@@ -139,6 +139,8 @@ enum YouTubeSyncService {
     private static let innerTubeBrowseURL = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
     private static let innerTubeClientVersion = "2.20250301.00.00"
     private static let channelVideosTabParams = "EgZ2aWRlb3PyBgQKAjoA"
+    private static let channelPlaylistsTabParams = "EglwbGF5bGlzdHPyBgQKAkIA"
+    private static let channelPlaylistsTabParamsAlt = "EglwbGF5bGlzdHM="
 
     // MARK: - Live Real-Time YouTube Channel Search
 
@@ -318,6 +320,263 @@ enum YouTubeSyncService {
             )
         }
         return results
+    }
+
+    // MARK: - Direct In-Channel Playlist Browser (InnerTube /playlists Tab + Continuation + HTML Fallback)
+
+    static func fetchChannelPlaylists(
+        for channel: ManagedChannel,
+        limit: Int = 60
+    ) async throws -> [YouTubeChannelPlaylistSummary] {
+        var results: [YouTubeChannelPlaylistSummary] = []
+        var seen = Set<String>()
+
+        // Tier 1A: InnerTube /browse with official /playlists tab params
+        let primaryParamsCandidates = [channelPlaylistsTabParams, channelPlaylistsTabParamsAlt]
+        for tabParams in primaryParamsCandidates {
+            let body: [String: Any] = [
+                "context": innerTubeContext(),
+                "browseId": channel.id,
+                "params": tabParams
+            ]
+            if let rootJSON = await postInnerTubeBrowse(body: body) {
+                collectChannelPlaylistRenderers(from: rootJSON, into: &results, seen: &seen, limit: limit)
+
+                // If YouTube returned channel tabs with a different dynamic playlists param, follow it once
+                if results.isEmpty,
+                   let dynamicParams = extractPlaylistsTabParams(from: rootJSON),
+                   dynamicParams != tabParams {
+                    let dynBody: [String: Any] = [
+                        "context": innerTubeContext(),
+                        "browseId": channel.id,
+                        "params": dynamicParams
+                    ]
+                    if let dynJSON = await postInnerTubeBrowse(body: dynBody) {
+                        collectChannelPlaylistRenderers(from: dynJSON, into: &results, seen: &seen, limit: limit)
+                        if results.count < limit, let tok = extractContinuationToken(from: dynJSON) {
+                            await appendChannelPlaylistContinuation(token: tok, into: &results, seen: &seen, limit: limit, maxPages: 1)
+                        }
+                    }
+                } else if results.count < limit, let tok = extractContinuationToken(from: rootJSON) {
+                    await appendChannelPlaylistContinuation(token: tok, into: &results, seen: &seen, limit: limit, maxPages: 1)
+                }
+
+                if !results.isEmpty {
+                    return results
+                }
+            }
+        }
+
+        // Tier 1B: Query Channel root (no params) to discover dynamic /playlists tab params
+        let rootBody: [String: Any] = [
+            "context": innerTubeContext(),
+            "browseId": channel.id
+        ]
+        if let rootJSON = await postInnerTubeBrowse(body: rootBody) {
+            if let dynParams = extractPlaylistsTabParams(from: rootJSON) {
+                let dynBody: [String: Any] = [
+                    "context": innerTubeContext(),
+                    "browseId": channel.id,
+                    "params": dynParams
+                ]
+                if let dynJSON = await postInnerTubeBrowse(body: dynBody) {
+                    collectChannelPlaylistRenderers(from: dynJSON, into: &results, seen: &seen, limit: limit)
+                    if results.count < limit, let tok = extractContinuationToken(from: dynJSON) {
+                        await appendChannelPlaylistContinuation(token: tok, into: &results, seen: &seen, limit: limit, maxPages: 1)
+                    }
+                    if !results.isEmpty { return results }
+                }
+            }
+            // Also scan home tab shelves for playlist cards if channel has no dedicated Playlists tab
+            collectChannelPlaylistRenderers(from: rootJSON, into: &results, seen: &seen, limit: limit)
+            if !results.isEmpty { return results }
+        }
+
+        // Tier 2: Desktop HTML /channel/<UC...>/playlists with consent cookies
+        if let playlistsURL = channel.playlistsPageURL,
+           let html = try? await fetchDesktopHTML(from: playlistsURL),
+           let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
+            collectChannelPlaylistRenderers(from: rootJSON, into: &results, seen: &seen, limit: limit)
+            if results.count < limit, let tok = extractContinuationToken(from: rootJSON) {
+                await appendChannelPlaylistContinuation(token: tok, into: &results, seen: &seen, limit: limit, maxPages: 1)
+            }
+        }
+
+        return results
+    }
+
+    private static func appendChannelPlaylistContinuation(
+        token: String,
+        into results: inout [YouTubeChannelPlaylistSummary],
+        seen: inout Set<String>,
+        limit: Int,
+        maxPages: Int
+    ) async {
+        var currentToken: String? = token
+        var page = 0
+        while let tok = currentToken, !tok.isEmpty, results.count < limit, page < maxPages {
+            page += 1
+            let body: [String: Any] = [
+                "context": innerTubeContext(),
+                "continuation": tok
+            ]
+            guard let pageJSON = await postInnerTubeBrowse(body: body) else { break }
+            let before = results.count
+            collectChannelPlaylistRenderers(from: pageJSON, into: &results, seen: &seen, limit: limit)
+            if results.count == before { break }
+            let nextTok = extractContinuationToken(from: pageJSON)
+            currentToken = (nextTok == tok) ? nil : nextTok
+        }
+    }
+
+    private static func extractPlaylistsTabParams(from node: Any, depth: Int = 0) -> String? {
+        guard depth < 24 else { return nil }
+        if let dict = node as? [String: Any] {
+            if let tab = dict["tabRenderer"] as? [String: Any],
+               let endpoint = tab["endpoint"] as? [String: Any],
+               let browse = endpoint["browseEndpoint"] as? [String: Any],
+               let canonical = browse["canonicalBaseUrl"] as? String,
+               canonical.lowercased().hasSuffix("/playlists"),
+               let params = browse["params"] as? String,
+               !params.isEmpty {
+                return params
+            }
+            for value in dict.values {
+                if let found = extractPlaylistsTabParams(from: value, depth: depth + 1) {
+                    return found
+                }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                if let found = extractPlaylistsTabParams(from: element, depth: depth + 1) {
+                    return found
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func collectChannelPlaylistRenderers(
+        from node: Any,
+        into results: inout [YouTubeChannelPlaylistSummary],
+        seen: inout Set<String>,
+        limit: Int,
+        depth: Int = 0
+    ) {
+        guard results.count < limit, depth < 48 else { return }
+        if let dict = node as? [String: Any] {
+            if let r = (dict["gridPlaylistRenderer"] as? [String: Any])
+                ?? (dict["playlistRenderer"] as? [String: Any])
+                ?? (dict["compactPlaylistRenderer"] as? [String: Any]) {
+                if let item = parseChannelPlaylistRenderer(r), !seen.contains(item.id) {
+                    seen.insert(item.id)
+                    results.append(item)
+                }
+                return
+            }
+            if let lockup = dict["lockupViewModel"] as? [String: Any] {
+                if let item = parsePlaylistLockupViewModel(lockup), !seen.contains(item.id) {
+                    seen.insert(item.id)
+                    results.append(item)
+                }
+                return
+            }
+            for value in dict.values {
+                collectChannelPlaylistRenderers(from: value, into: &results, seen: &seen, limit: limit, depth: depth + 1)
+                if results.count >= limit { return }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                collectChannelPlaylistRenderers(from: element, into: &results, seen: &seen, limit: limit, depth: depth + 1)
+                if results.count >= limit { return }
+            }
+        }
+    }
+
+    private static func parseChannelPlaylistRenderer(_ r: [String: Any]) -> YouTubeChannelPlaylistSummary? {
+        guard let pid = r["playlistId"] as? String,
+              YouTubeValidator.isValidPlaylistID(pid) else {
+            return nil
+        }
+        let title = extractText(r["title"]) ?? pid
+        guard !title.isEmpty else { return nil }
+
+        let countText = extractText(r["videoCountText"])
+            ?? (r["videoCount"] as? String)
+            ?? extractText(r["videoCountShortText"])
+            ?? ""
+
+        var thumbURL: String? = nil
+        if let thumbs = r["thumbnails"] as? [[String: Any]], let firstObj = thumbs.first {
+            thumbURL = extractBestThumbnailURL(from: firstObj)
+        }
+        if thumbURL == nil {
+            thumbURL = extractBestThumbnailURL(from: r["thumbnail"])
+        }
+        if thumbURL == nil {
+            thumbURL = findAnyThumbnailURL(in: r["thumbnailRenderer"])
+        }
+
+        return YouTubeChannelPlaylistSummary(
+            id: pid,
+            title: title,
+            videoCountText: countText.trimmingCharacters(in: .whitespacesAndNewlines),
+            thumbnailURLString: thumbURL
+        )
+    }
+
+    private static func parsePlaylistLockupViewModel(_ vm: [String: Any]) -> YouTubeChannelPlaylistSummary? {
+        guard let pid = vm["contentId"] as? String,
+              YouTubeValidator.isValidPlaylistID(pid) else {
+            return nil
+        }
+        if let cType = vm["contentType"] as? String,
+           !cType.uppercased().contains("PLAYLIST") && !cType.uppercased().contains("COURSE") {
+            return nil
+        }
+
+        let meta = (vm["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
+        let titleObj = meta?["title"] as? [String: Any]
+        let title = (titleObj?["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty else { return nil }
+
+        let countBadge = findBadgeDurationText(in: vm["contentImage"]) ?? ""
+        let thumbURL = findAnyThumbnailURL(in: vm["contentImage"])
+
+        return YouTubeChannelPlaylistSummary(
+            id: pid,
+            title: title,
+            videoCountText: countBadge.trimmingCharacters(in: .whitespacesAndNewlines),
+            thumbnailURLString: thumbURL
+        )
+    }
+
+    private static func findAnyThumbnailURL(in node: Any?, depth: Int = 0) -> String? {
+        guard let node = node, depth < 24 else { return nil }
+        if let dict = node as? [String: Any] {
+            if let sources = dict["sources"] as? [[String: Any]],
+               let raw = (sources.last?["url"] as? String) ?? (sources.first?["url"] as? String),
+               !raw.isEmpty {
+                return raw.hasPrefix("//") ? "https:\(raw)" : raw
+            }
+            if let thumbs = dict["thumbnails"] as? [[String: Any]],
+               let raw = (thumbs.last?["url"] as? String) ?? (thumbs.first?["url"] as? String),
+               !raw.isEmpty {
+                return raw.hasPrefix("//") ? "https:\(raw)" : raw
+            }
+            for value in dict.values {
+                if let found = findAnyThumbnailURL(in: value, depth: depth + 1) {
+                    return found
+                }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                if let found = findAnyThumbnailURL(in: element, depth: depth + 1) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - YouTube Playlist Video Fetcher (Tier 1: InnerTube /browse + Pagination -> Tier 2: HTML -> Tier 3: RSS)

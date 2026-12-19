@@ -270,7 +270,7 @@ struct KidsTubeRootView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             store.selectedTab = tab
-                            if tab == .home { store.selectedChannelId = nil }
+                            if tab == .home { store.selectedChannelId = nil; store.selectedPlaylistId = nil }
                             resetChromeForTabSwitch()
                         }
                     } label: {
@@ -656,6 +656,7 @@ struct KidsTubeRootView: View {
                                 isSelected: store.selectedChannelId == nil
                             ) {
                                 store.selectedChannelId = nil
+                                store.selectedPlaylistId = nil
                             }
 
                             ForEach(store.approvedChannelsForActiveChild) { ch in
@@ -666,8 +667,56 @@ struct KidsTubeRootView: View {
                                     avatarURL: ch.avatarURL,
                                     isSelected: store.selectedChannelId == ch.id
                                 ) {
-                                    store.selectedChannelId = (store.selectedChannelId == ch.id) ? nil : ch.id
+                                    let next = (store.selectedChannelId == ch.id) ? nil : ch.id
+                                    store.selectedChannelId = next
+                                    store.selectedPlaylistId = nil
                                 }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                }
+
+                // Direct Playlist Filter Strip when a channel with multiple playlists is selected
+                if let selChId = store.selectedChannelId,
+                   let selCh = store.approvedChannelsForActiveChild.first(where: { $0.id == selChId }),
+                   selCh.playlists.count >= 2 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                store.selectedPlaylistId = nil
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "list.bullet.rectangle")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(store.language == .vi ? "Tất cả Playlist" : "All Playlists")
+                                        .font(.system(.caption2, design: .rounded).weight(.bold))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(store.selectedPlaylistId == nil ? activeAccent : Color(uiColor: .systemBackground).opacity(0.92))
+                                .foregroundStyle(store.selectedPlaylistId == nil ? .white : .primary)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(selCh.playlists) { pl in
+                                let active = store.selectedPlaylistId == pl.id
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    store.selectedPlaylistId = active ? nil : pl.id
+                                } label: {
+                                    Text("\(pl.title) (\(pl.videoIDs.count))")
+                                        .font(.system(.caption2, design: .rounded).weight(.bold))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(active ? Color.purple : Color(uiColor: .systemBackground).opacity(0.92))
+                                        .foregroundStyle(active ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 14)
@@ -714,8 +763,8 @@ struct KidsTubeRootView: View {
                                     }
                                     .padding(7)
                                     .background(Color(uiColor: .systemBackground))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors, startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3))
                                     .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
                                 }
                                 .buttonStyle(.plain)
@@ -765,6 +814,7 @@ struct KidsTubeRootView: View {
                         Button {
                             store.selectedCategory = cat
                             store.selectedChannelId = nil
+                            store.selectedPlaylistId = nil
                             store.selectedTab = .home
                             resetChromeForTabSwitch()
                         } label: {
@@ -798,8 +848,8 @@ struct KidsTubeRootView: View {
                             }
                             .padding(14)
                             .background(Color(uiColor: .systemBackground))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors, startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.4))
                             .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
@@ -976,8 +1026,8 @@ struct KidsTubeRootView: View {
                                     }
                                     .padding(9)
                                     .background(Color(uiColor: .systemBackground))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors, startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1240,7 +1290,18 @@ private struct KidsVideoCard: View {
                         .padding(8),
                         alignment: .bottomTrailing
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: theme.cardBorderColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: theme == .classic ? 0.5 : 1.3
+                            )
+                    )
 
                 HStack(alignment: .top, spacing: 9) {
                     ZStack {
@@ -1297,19 +1358,9 @@ private struct KidsVideoCard: View {
             .padding(9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(uiColor: .systemBackground))
-            .overlay(
-                RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: theme.cardBorderColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: theme == .classic ? 0.7 : 1.5
-                    )
-            )
             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-            .shadow(color: theme.accentColor.opacity(theme == .classic ? 0.06 : 0.14), radius: 9, y: 4)
+            .overlay(FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19))
+            .shadow(color: theme.accentColor.opacity(theme == .classic ? 0.06 : 0.16), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
     }

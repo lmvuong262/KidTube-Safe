@@ -248,6 +248,18 @@ struct YouTubeChannelSearchResult: Identifiable, Equatable, Sendable {
     let suggestedCategory: LearningCategory
 }
 
+struct YouTubeChannelPlaylistSummary: Identifiable, Equatable, Sendable {
+    let id: String // YouTube Playlist ID (PL..., OLAK...)
+    let title: String
+    let videoCountText: String
+    let thumbnailURLString: String?
+
+    var thumbnailURL: URL? {
+        guard let raw = thumbnailURLString else { return nil }
+        return URL(string: raw)
+    }
+}
+
 struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var nickname: String
@@ -321,6 +333,12 @@ struct ManagedChannel: Identifiable, Codable, Equatable, Sendable {
         let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         return URL(string: "https://www.youtube.com/channel/\(clean)/videos")
+    }
+
+    var playlistsPageURL: URL? {
+        let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return URL(string: "https://www.youtube.com/channel/\(clean)/playlists")
     }
 }
 

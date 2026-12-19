@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Kid-Friendly Festive Themes (Full Atmosphere + Dynamic App Icon + Realistic Backdrop Effects)
+// MARK: - 7 Kid-Friendly Themes (Classic, Christmas, Tet, Mid-Autumn, Ocean, Space, Superhero)
 
 enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case classic
@@ -9,6 +9,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case midAutumn
     case ocean
     case space
+    case superhero
 
     var id: String { rawValue }
 
@@ -20,6 +21,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return "AppIconMidAutumn"
         case .ocean: return "AppIconOcean"
         case .space: return "AppIconSpace"
+        case .superhero: return "AppIconSuperhero"
         }
     }
 
@@ -31,6 +33,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return lang == .vi ? "Trung Thu" : "Mid-Autumn"
         case .ocean: return lang == .vi ? "Đại Dương" : "Ocean"
         case .space: return lang == .vi ? "Vũ Trụ" : "Space"
+        case .superhero: return lang == .vi ? "Siêu Nhân" : "Superhero"
         }
     }
 
@@ -42,6 +45,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return lang == .vi ? "Đèn lồng & Trăng" : "Lanterns & Moon"
         case .ocean: return lang == .vi ? "Bong bóng & Sóng" : "Bubbles & Waves"
         case .space: return lang == .vi ? "Tinh vân & Sao băng" : "Nebula & Meteors"
+        case .superhero: return lang == .vi ? "Tia chớp & Sao" : "Lightning & Stars"
         }
     }
 
@@ -53,6 +57,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return "moon.stars.fill"
         case .ocean: return "drop.fill"
         case .space: return "star.fill"
+        case .superhero: return "bolt.shield.fill"
         }
     }
 
@@ -64,6 +69,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return Color(red: 0.95, green: 0.48, blue: 0.08)
         case .ocean: return Color(red: 0.02, green: 0.56, blue: 0.84)
         case .space: return Color(red: 0.48, green: 0.24, blue: 0.92)
+        case .superhero: return Color(red: 0.88, green: 0.11, blue: 0.18)
         }
     }
 
@@ -75,6 +81,7 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .midAutumn: return Color(red: 0.98, green: 0.80, blue: 0.24)
         case .ocean: return Color(red: 0.06, green: 0.74, blue: 0.70)
         case .space: return Color(red: 0.22, green: 0.76, blue: 0.98)
+        case .superhero: return Color(red: 0.07, green: 0.38, blue: 0.92)
         }
     }
 
@@ -92,28 +99,28 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
             return [Color(red: 0.04, green: 0.68, blue: 0.78), Color(red: 0.04, green: 0.36, blue: 0.72)]
         case .space:
             return [Color(red: 0.12, green: 0.09, blue: 0.34), Color(red: 0.46, green: 0.20, blue: 0.86)]
+        case .superhero:
+            return [Color(red: 0.07, green: 0.34, blue: 0.90), Color(red: 0.88, green: 0.11, blue: 0.18)]
         }
     }
 
     var cardBorderColors: [Color] {
         switch self {
         case .classic:
-            return [Color(uiColor: .separator).opacity(0.25), Color(uiColor: .separator).opacity(0.15)]
+            return [Color(uiColor: .separator).opacity(0.24), Color(uiColor: .separator).opacity(0.14)]
         case .christmas:
-            return [Color(red: 0.92, green: 0.22, blue: 0.28).opacity(0.55), Color(red: 0.14, green: 0.68, blue: 0.38).opacity(0.55)]
+            return [Color(red: 0.92, green: 0.20, blue: 0.26).opacity(0.75), Color(red: 0.14, green: 0.68, blue: 0.38).opacity(0.75)]
         case .tet:
-            return [Color(red: 0.99, green: 0.82, blue: 0.24).opacity(0.75), Color(red: 0.92, green: 0.22, blue: 0.22).opacity(0.55)]
+            return [Color(red: 0.99, green: 0.82, blue: 0.22).opacity(0.88), Color(red: 0.92, green: 0.18, blue: 0.18).opacity(0.78)]
         case .midAutumn:
-            return [Color(red: 0.99, green: 0.80, blue: 0.28).opacity(0.68), Color(red: 0.95, green: 0.44, blue: 0.14).opacity(0.55)]
+            return [Color(red: 0.99, green: 0.80, blue: 0.26).opacity(0.82), Color(red: 0.95, green: 0.44, blue: 0.12).opacity(0.72)]
         case .ocean:
-            return [Color(red: 0.16, green: 0.82, blue: 0.92).opacity(0.62), Color(red: 0.08, green: 0.46, blue: 0.88).opacity(0.45)]
+            return [Color(red: 0.14, green: 0.84, blue: 0.94).opacity(0.78), Color(red: 0.06, green: 0.44, blue: 0.88).opacity(0.68)]
         case .space:
-            return [Color(red: 0.32, green: 0.78, blue: 0.98).opacity(0.62), Color(red: 0.62, green: 0.32, blue: 0.96).opacity(0.62)]
+            return [Color(red: 0.32, green: 0.80, blue: 1.0).opacity(0.78), Color(red: 0.64, green: 0.30, blue: 0.98).opacity(0.78)]
+        case .superhero:
+            return [Color(red: 0.08, green: 0.44, blue: 0.96).opacity(0.88), Color(red: 1.0, green: 0.82, blue: 0.16).opacity(0.88), Color(red: 0.92, green: 0.14, blue: 0.20).opacity(0.88)]
         }
-    }
-
-    var chromeBorderOpacity: Double {
-        self == .classic ? 0.18 : 0.62
     }
 
     func backgroundGradient(for scheme: ColorScheme) -> LinearGradient {
@@ -149,6 +156,11 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
                     colors: [Color(red: 0.08, green: 0.05, blue: 0.22), Color(red: 0.13, green: 0.06, blue: 0.26), Color(red: 0.04, green: 0.04, blue: 0.12)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 )
+            case .superhero:
+                return LinearGradient(
+                    colors: [Color(red: 0.05, green: 0.10, blue: 0.24), Color(red: 0.12, green: 0.07, blue: 0.20), Color(red: 0.18, green: 0.05, blue: 0.09)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
             }
         } else {
             switch self {
@@ -182,12 +194,226 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
                     colors: [Color(red: 0.91, green: 0.90, blue: 1.0), Color(red: 0.95, green: 0.93, blue: 1.0), Color(red: 0.91, green: 0.95, blue: 1.0)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 )
+            case .superhero:
+                return LinearGradient(
+                    colors: [Color(red: 0.89, green: 0.94, blue: 1.0), Color(red: 0.97, green: 0.96, blue: 0.99), Color(red: 1.0, green: 0.92, blue: 0.92)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
             }
         }
     }
 
     var hasParticles: Bool {
         self != .classic
+    }
+}
+
+// MARK: - Themed Decorative Video Card Frame (Crisp Vector Corner Ornaments + Thematic Rim)
+
+struct FestiveVideoCardFrameOverlay: View {
+    let theme: FestiveTheme
+    var cornerRadius: CGFloat = 19
+
+    var body: some View {
+        ZStack {
+            // Outer Thematic Gradient Rim
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: theme.cardBorderColors,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: theme == .classic ? 0.7 : (theme == .superhero ? 2.1 : 1.7)
+                )
+
+            // Secondary subtle inner frame line for festive depth
+            if theme == .tet || theme == .superhero || theme == .christmas {
+                RoundedRectangle(cornerRadius: max(4, cornerRadius - 3), style: .continuous)
+                    .stroke(
+                        theme == .tet
+                            ? Color(red: 1.0, green: 0.84, blue: 0.24).opacity(0.32)
+                            : (theme == .superhero ? Color(red: 1.0, green: 0.82, blue: 0.16).opacity(0.30) : Color.white.opacity(0.26)),
+                        lineWidth: 0.8
+                    )
+                    .padding(3)
+            }
+
+            // Lightweight Thematic Corner Accents (Never obscures title or duration badge!)
+            if theme != .classic {
+                cornerOrnaments
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var cornerOrnaments: some View {
+        switch theme {
+        case .classic:
+            EmptyView()
+
+        case .christmas:
+            // Top-left frosted snowflake badge + subtle snowy corner glow
+            VStack {
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.86, green: 0.14, blue: 0.22), Color(red: 0.10, green: 0.56, blue: 0.30)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.2))
+                        Image(systemName: "snowflake")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
+                    .padding(14)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+        case .tet:
+            // Top-left golden apricot blossom (hoa mai) + top-right crimson-gold corner flourish
+            VStack {
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(Color(red: 0.88, green: 0.12, blue: 0.14))
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color(red: 1.0, green: 0.84, blue: 0.24), lineWidth: 1.4))
+                        ZStack {
+                            ForEach(0..<5, id: \.self) { i in
+                                Circle()
+                                    .fill(Color(red: 1.0, green: 0.84, blue: 0.18))
+                                    .frame(width: 4.4, height: 4.4)
+                                    .offset(y: -3.2)
+                                    .rotationEffect(.degrees(Double(i) * 72))
+                            }
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 3, height: 3)
+                        }
+                    }
+                    .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1)
+                    .padding(14)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+        case .midAutumn:
+            // Top-left glowing harvest moon & star medallion
+            VStack {
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.20, green: 0.16, blue: 0.48), Color(red: 0.92, green: 0.44, blue: 0.10)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color(red: 1.0, green: 0.84, blue: 0.28), lineWidth: 1.2))
+                        Image(systemName: "moon.stars.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.36))
+                    }
+                    .shadow(color: Color.orange.opacity(0.35), radius: 3, y: 1)
+                    .padding(14)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+        case .ocean:
+            // Top-left glossy aqua bubble badge
+            VStack {
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.04, green: 0.72, blue: 0.84), Color(red: 0.04, green: 0.42, blue: 0.82)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.2))
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .shadow(color: Color.cyan.opacity(0.35), radius: 3, y: 1)
+                    .padding(14)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+        case .space:
+            // Top-left cosmic star emblem
+            VStack {
+                HStack {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.16, green: 0.12, blue: 0.44), Color(red: 0.48, green: 0.22, blue: 0.90)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color.cyan.opacity(0.85), lineWidth: 1.2))
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.40))
+                    }
+                    .shadow(color: Color.purple.opacity(0.38), radius: 3, y: 1)
+                    .padding(14)
+                    Spacer()
+                }
+                Spacer()
+            }
+
+        case .superhero:
+            // Heroic shield lightning badge top-left + subtle comic corner brackets
+            ZStack {
+                VStack {
+                    HStack {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(red: 0.07, green: 0.36, blue: 0.92), Color(red: 0.88, green: 0.11, blue: 0.18)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 25, height: 25)
+                                .overlay(Circle().stroke(Color(red: 1.0, green: 0.84, blue: 0.18), lineWidth: 1.5))
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 12, weight: .black))
+                                .foregroundStyle(Color(red: 1.0, green: 0.86, blue: 0.20))
+                        }
+                        .shadow(color: Color(red: 0.07, green: 0.36, blue: 0.92).opacity(0.45), radius: 4, y: 2)
+                        .padding(14)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+            }
+        }
     }
 }
 
@@ -304,6 +530,19 @@ struct KidsTubeBrandMark: View {
                 .foregroundStyle(Color(red: 0.45, green: 0.88, blue: 1.0))
                 .shadow(color: Color.cyan.opacity(0.85), radius: 3)
                 .offset(x: 14, y: -13)
+
+        case .superhero:
+            ZStack {
+                Circle()
+                    .fill(Color(red: 0.07, green: 0.36, blue: 0.92))
+                    .frame(width: 15, height: 15)
+                    .overlay(Circle().stroke(Color(red: 1.0, green: 0.84, blue: 0.20), lineWidth: 1.2))
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 8.5, weight: .black))
+                    .foregroundStyle(Color(red: 1.0, green: 0.86, blue: 0.20))
+            }
+            .shadow(color: Color.blue.opacity(0.55), radius: 3)
+            .offset(x: 14, y: -13)
         }
     }
 }
@@ -326,7 +565,6 @@ struct FestiveBackdropAtmosphere: View {
                     break
 
                 case .christmas:
-                    // Soft frosty top glow & subtle evergreen silhouette hills at bottom
                     let topGlow = CGRect(x: -w * 0.1, y: -h * 0.12, width: w * 1.2, height: h * 0.28)
                     context.fill(Path(ellipseIn: topGlow), with: .color(Color.white.opacity(isDark ? 0.06 : 0.45)))
 
@@ -340,11 +578,9 @@ struct FestiveBackdropAtmosphere: View {
                     context.fill(hill, with: .color(Color(red: 0.08, green: 0.46, blue: 0.26).opacity(isDark ? 0.20 : 0.11)))
 
                 case .tet:
-                    // Warm auspicious gold halo + delicate plum/peach corner branch silhouettes
                     let halo = CGRect(x: w * 0.15, y: h * 0.06, width: w * 0.70, height: w * 0.70)
                     context.fill(Path(ellipseIn: halo), with: .color(Color(red: 1.0, green: 0.78, blue: 0.18).opacity(isDark ? 0.09 : 0.14)))
 
-                    // Soft cherry branch curving from top-right edge
                     var branch = Path()
                     branch.move(to: CGPoint(x: w + 10, y: 60))
                     branch.addQuadCurve(to: CGPoint(x: w - 125, y: 128), control: CGPoint(x: w - 55, y: 78))
@@ -356,13 +592,11 @@ struct FestiveBackdropAtmosphere: View {
                         style: StrokeStyle(lineWidth: 3.0, lineCap: .round)
                     )
 
-                    // Soft branch blossoms
                     for (bx, by, isGold) in [(w - 118, 126.0, false), (w - 88, 148.0, true), (w - 52, 92.0, false), (w - 28, 76.0, true)] {
                         drawMiniBlossom(in: &context, x: bx, y: by, radius: 7.5, isMai: isGold, alpha: isDark ? 0.45 : 0.40)
                     }
 
                 case .midAutumn:
-                    // Big glowing golden harvest moon at top-right + drifting cloud silhouette
                     let moonR = min(w, h) * 0.16
                     let mx = w - moonR * 0.85
                     let my = moonR * 1.15
@@ -371,12 +605,10 @@ struct FestiveBackdropAtmosphere: View {
                     let moonRect = CGRect(x: mx - moonR, y: my - moonR, width: moonR * 2, height: moonR * 2)
                     context.fill(Path(ellipseIn: moonRect), with: .color(Color(red: 1.0, green: 0.86, blue: 0.42).opacity(isDark ? 0.30 : 0.38)))
 
-                    // Soft cloud puff across lower moon edge
                     let cloud = Path(roundedRect: CGRect(x: mx - moonR * 1.35, y: my + moonR * 0.32, width: moonR * 1.6, height: moonR * 0.42), cornerRadius: moonR * 0.21)
                     context.fill(cloud, with: .color(Color.white.opacity(isDark ? 0.10 : 0.42)))
 
                 case .ocean:
-                    // Sunlit diagonal underwater caustic rays from top + layered bottom waves
                     for i in 0..<3 {
                         var ray = Path()
                         let rx = w * (0.12 + Double(i) * 0.32)
@@ -401,7 +633,6 @@ struct FestiveBackdropAtmosphere: View {
                     context.fill(wave1, with: .color(Color(red: 0.02, green: 0.56, blue: 0.84).opacity(isDark ? 0.18 : 0.12)))
 
                 case .space:
-                    // Soft cosmic nebula clouds + ringed planet silhouette in top-right background
                     let neb1 = CGRect(x: -w * 0.2, y: h * 0.10, width: w * 0.85, height: w * 0.85)
                     context.fill(Path(ellipseIn: neb1), with: .color(Color(red: 0.25, green: 0.65, blue: 1.0).opacity(isDark ? 0.09 : 0.11)))
                     let neb2 = CGRect(x: w * 0.35, y: h * 0.45, width: w * 0.80, height: w * 0.80)
@@ -414,10 +645,42 @@ struct FestiveBackdropAtmosphere: View {
                         Path(ellipseIn: CGRect(x: px - pr, y: py - pr, width: pr * 2, height: pr * 2)),
                         with: .color(Color(red: 0.38, green: 0.72, blue: 1.0).opacity(isDark ? 0.20 : 0.22))
                     )
-                    var ring = Path(ellipseIn: CGRect(x: -pr * 1.65, y: -pr * 0.38, width: pr * 3.3, height: pr * 0.76))
+                    let ring = Path(ellipseIn: CGRect(x: -pr * 1.65, y: -pr * 0.38, width: pr * 3.3, height: pr * 0.76))
                     var tr = CGAffineTransform(translationX: px, y: py)
                     tr = tr.rotated(by: -0.35)
                     context.stroke(ring.applying(tr), with: .color(Color.cyan.opacity(isDark ? 0.26 : 0.28)), lineWidth: 2.5)
+
+                case .superhero:
+                    // Comic heroic energy sunburst beams from top center + subtle city skyline silhouette at bottom
+                    let cx = w * 0.5
+                    let cy = h * 0.12
+                    for i in 0..<8 {
+                        let a1 = Double(i) * (.pi / 4.0) + 0.12
+                        let a2 = a1 + 0.16
+                        let r = max(w, h) * 0.95
+                        var beam = Path()
+                        beam.move(to: CGPoint(x: cx, y: cy))
+                        beam.addLine(to: CGPoint(x: cx + cos(a1) * r, y: cy + sin(a1) * r))
+                        beam.addLine(to: CGPoint(x: cx + cos(a2) * r, y: cy + sin(a2) * r))
+                        beam.closeSubpath()
+                        let col = (i % 2 == 0)
+                            ? Color(red: 0.08, green: 0.44, blue: 0.96).opacity(isDark ? 0.07 : 0.07)
+                            : Color(red: 0.92, green: 0.14, blue: 0.20).opacity(isDark ? 0.06 : 0.06)
+                        context.fill(beam, with: .color(col))
+                    }
+
+                    // Minimal superhero city skyline silhouette along bottom edge
+                    let buildingHeights: [Double] = [52, 86, 44, 102, 68, 92, 58, 78, 46, 84]
+                    let bw = w / Double(buildingHeights.count)
+                    var skyline = Path()
+                    for (idx, bh) in buildingHeights.enumerated() {
+                        let bx = Double(idx) * bw
+                        skyline.addRect(CGRect(x: bx, y: h - bh, width: bw + 1, height: bh))
+                    }
+                    context.fill(
+                        skyline,
+                        with: .color(Color(red: 0.07, green: 0.20, blue: 0.48).opacity(isDark ? 0.22 : 0.08))
+                    )
                 }
             }
             .allowsHitTesting(false)
@@ -444,7 +707,7 @@ struct FestiveBackdropAtmosphere: View {
     }
 }
 
-// MARK: - Festive Header Garland Trim (Gives Instant Seasonal Vibe Without Blocking Content)
+// MARK: - Festive Header Garland Trim
 
 struct FestiveHeaderGarland: View {
     let theme: FestiveTheme
@@ -460,7 +723,6 @@ struct FestiveHeaderGarland: View {
                     break
 
                 case .christmas:
-                    // Delicate curved fairy-light cord with warm glowing bulbs
                     var cord = Path()
                     let segments = max(4, Int(w / 72))
                     let segW = w / Double(segments)
@@ -487,7 +749,6 @@ struct FestiveHeaderGarland: View {
                     }
 
                 case .tet:
-                    // Auspicious red-gold trim + mini hanging lanterns on edges
                     var line = Path()
                     line.move(to: CGPoint(x: 0, y: 1.5))
                     line.addLine(to: CGPoint(x: w, y: 1.5))
@@ -554,6 +815,40 @@ struct FestiveHeaderGarland: View {
                         ),
                         lineWidth: 1.8
                     )
+
+                case .superhero:
+                    // Tri-color heroic comic energy trim (Blue -> Gold -> Red) with mini golden sparks
+                    var line = Path()
+                    line.move(to: CGPoint(x: 0, y: 2.0))
+                    line.addLine(to: CGPoint(x: w, y: 2.0))
+                    context.stroke(
+                        line,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.08, green: 0.44, blue: 0.96),
+                                Color(red: 1.0, green: 0.84, blue: 0.16),
+                                Color(red: 0.92, green: 0.14, blue: 0.20)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        lineWidth: 2.4
+                    )
+
+                    let bolts = max(3, Int(w / 120))
+                    let step = w / Double(bolts + 1)
+                    for i in 1...bolts {
+                        let bx = Double(i) * step
+                        var bolt = Path()
+                        bolt.move(to: CGPoint(x: bx + 1.5, y: 3.0))
+                        bolt.addLine(to: CGPoint(x: bx - 2.5, y: 7.2))
+                        bolt.addLine(to: CGPoint(x: bx + 0.5, y: 7.2))
+                        bolt.addLine(to: CGPoint(x: bx - 1.5, y: 11.5))
+                        bolt.addLine(to: CGPoint(x: bx + 3.0, y: 6.4))
+                        bolt.addLine(to: CGPoint(x: bx + 0.2, y: 6.4))
+                        bolt.closeSubpath()
+                        context.fill(bolt, with: .color(Color(red: 1.0, green: 0.84, blue: 0.18)))
+                    }
                 }
             }
             .frame(height: 13)
@@ -572,12 +867,12 @@ private struct ParticleSeed {
     let phase: Double
     let drift: Double
     let spinSpeed: Double
-    let depth: Double   // 0.45 (far) ... 1.0 (near) for organic parallax
+    let depth: Double
     let variant: Int
 }
 
 private enum ParticleBank {
-    static let seeds: [ParticleSeed] = (0..<26).map { i in
+    static let seeds: [ParticleSeed] = (0..<24).map { i in
         let d = Double(i)
         let depth = 0.48 + ((d * 0.293).truncatingRemainder(dividingBy: 0.52))
         let xNorm = ((d * 0.61803398875 + 0.07).truncatingRemainder(dividingBy: 1.0))
@@ -629,7 +924,6 @@ struct FestiveParticlesOverlay: View {
             return
 
         case .christmas:
-            // Realistic 6-branch crystalline snowflakes + soft bokeh snow globes with parallax
             for seed in ParticleBank.seeds {
                 let progress = (seed.yOffset + time * seed.speed).truncatingRemainder(dividingBy: 1.0)
                 let y = progress * (h + 44.0) - 22.0
@@ -637,7 +931,6 @@ struct FestiveParticlesOverlay: View {
                 let alpha = (isDark ? 0.78 : 0.72) * seed.depth
 
                 if seed.variant == 0 || seed.variant == 1 {
-                    // Crystalline 6-arm snowflake with V-branches
                     let r = seed.size * 0.95
                     let rot = time * seed.spinSpeed * 0.45 + seed.phase
                     var flake = Path()
@@ -661,7 +954,6 @@ struct FestiveParticlesOverlay: View {
                         : Color(red: 0.42, green: 0.68, blue: 0.94).opacity(alpha)
                     context.stroke(flake, with: .color(strokeCol), style: StrokeStyle(lineWidth: 1.15 * seed.depth, lineCap: .round))
                 } else {
-                    // Soft depth-of-field snow dot
                     let r = seed.size * 0.36
                     let col = isDark
                         ? Color.white.opacity(alpha * 0.65)
@@ -671,8 +963,7 @@ struct FestiveParticlesOverlay: View {
             }
 
         case .tet:
-            // Realistic 5-petal cherry blossoms (hoa đào), golden apricot blossoms (hoa mai), & 3D tumbling petals
-            for seed in ParticleBank.seeds.prefix(22) {
+            for seed in ParticleBank.seeds.prefix(20) {
                 let progress = (seed.yOffset + time * (seed.speed * 0.85)).truncatingRemainder(dividingBy: 1.0)
                 let y = progress * (h + 52.0) - 26.0
                 let x = seed.xNorm * w + sin(time * 1.15 + seed.phase) * (seed.drift * 1.35)
@@ -681,7 +972,6 @@ struct FestiveParticlesOverlay: View {
                 let alpha = (isDark ? 0.72 : 0.76) * seed.depth
 
                 if seed.variant == 0 || seed.variant == 1 {
-                    // Full 5-petal blossom spinning gently in the spring breeze
                     let r = seed.size * 0.72
                     let petalCol = isMai
                         ? Color(red: 1.0, green: 0.80, blue: 0.14).opacity(alpha)
@@ -703,7 +993,6 @@ struct FestiveParticlesOverlay: View {
                     let cr = r * 0.34
                     context.fill(Path(ellipseIn: CGRect(x: x - cr, y: y - cr, width: cr * 2, height: cr * 2)), with: .color(centerCol))
                 } else {
-                    // Delicate single petal with 3D tumble foreshortening
                     let tumble = 0.35 + 0.65 * abs(cos(time * 1.9 + seed.phase))
                     let pw = seed.size * 0.85
                     let ph = seed.size * 0.48 * tumble
@@ -723,7 +1012,6 @@ struct FestiveParticlesOverlay: View {
             }
 
         case .midAutumn:
-            // Realistic glowing lanterns (with ribs, gold caps & swaying tassel) + 4-point twinkling stars
             for seed in ParticleBank.seeds.prefix(18) {
                 if seed.variant == 0 || seed.variant == 1 {
                     let progress = (seed.yOffset + time * (seed.speed * 0.62)).truncatingRemainder(dividingBy: 1.0)
@@ -734,34 +1022,28 @@ struct FestiveParticlesOverlay: View {
                     let lh = seed.size * 1.38
                     let alpha = (isDark ? 0.76 : 0.66) * seed.depth
 
-                    // Warm radial glow aura
                     let glowRect = CGRect(x: x - lw * 1.15, y: y - lh * 0.95, width: lw * 2.3, height: lh * 1.9)
                     context.fill(Path(ellipseIn: glowRect), with: .color(Color.orange.opacity(alpha * 0.26)))
 
-                    // Lantern body
                     let bodyRect = CGRect(x: x - lw * 0.5, y: y - lh * 0.5, width: lw, height: lh)
                     let lanternColor = seed.variant == 0
                         ? Color(red: 0.96, green: 0.34, blue: 0.14).opacity(alpha)
                         : Color(red: 0.98, green: 0.58, blue: 0.12).opacity(alpha)
                     context.fill(Path(roundedRect: bodyRect, cornerRadius: lw * 0.42), with: .color(lanternColor))
 
-                    // Vertical lantern ribs
                     let ribRect = CGRect(x: x - lw * 0.24, y: y - lh * 0.46, width: lw * 0.48, height: lh * 0.92)
                     context.stroke(Path(ellipseIn: ribRect), with: .color(Color.yellow.opacity(alpha * 0.55)), lineWidth: 0.8)
 
-                    // Gold caps top & bottom
                     let capW = lw * 0.52
                     let capH = max(2.0, lh * 0.12)
                     context.fill(Path(CGRect(x: x - capW * 0.5, y: y - lh * 0.52, width: capW, height: capH)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.24).opacity(alpha)))
                     context.fill(Path(CGRect(x: x - capW * 0.5, y: y + lh * 0.42, width: capW, height: capH)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.24).opacity(alpha)))
 
-                    // Gently swaying tassel underneath
                     var tassel = Path()
                     tassel.move(to: CGPoint(x: x, y: y + lh * 0.52))
                     tassel.addLine(to: CGPoint(x: x + sin(time * 2.2 + seed.phase) * 3.0, y: y + lh * 0.52 + lh * 0.42))
                     context.stroke(tassel, with: .color(Color(red: 1.0, green: 0.78, blue: 0.22).opacity(alpha * 0.85)), lineWidth: 1.2)
                 } else {
-                    // Crisp 4-point twinkling golden star
                     let x = seed.xNorm * w
                     let y = seed.yOffset * h * 0.75
                     let pulse = 0.30 + 0.70 * (0.5 + 0.5 * sin(time * 2.2 + seed.phase))
@@ -771,8 +1053,7 @@ struct FestiveParticlesOverlay: View {
             }
 
         case .ocean:
-            // Glossy translucent bubbles with curved specular reflection
-            for seed in ParticleBank.seeds.prefix(22) {
+            for seed in ParticleBank.seeds.prefix(20) {
                 let progress = (seed.yOffset + time * (seed.speed * 0.92)).truncatingRemainder(dividingBy: 1.0)
                 let y = h + 26.0 - progress * (h + 52.0)
                 let x = seed.xNorm * w + sin(time * 1.35 + seed.phase) * (seed.drift * 0.9)
@@ -787,7 +1068,6 @@ struct FestiveParticlesOverlay: View {
                     lineWidth: 1.25
                 )
 
-                // Crisp top-left curved highlight dot
                 let gr = max(1.6, r * 0.28)
                 context.fill(
                     Path(ellipseIn: CGRect(x: x - r * 0.52, y: y - r * 0.52, width: gr, height: gr)),
@@ -796,8 +1076,7 @@ struct FestiveParticlesOverlay: View {
             }
 
         case .space:
-            // Multi-depth 4-point twinkling starfield + glowing shooting stars
-            for seed in ParticleBank.seeds.prefix(24) {
+            for seed in ParticleBank.seeds.prefix(22) {
                 let x = seed.xNorm * w
                 let y = seed.yOffset * h
                 let pulse = 0.25 + 0.75 * (0.5 + 0.5 * sin(time * 2.1 + seed.phase))
@@ -813,7 +1092,6 @@ struct FestiveParticlesOverlay: View {
                 }
             }
 
-            // Smooth diagonal shooting star every 6 seconds
             let cycle = time.truncatingRemainder(dividingBy: 6.0)
             if cycle < 0.95 {
                 let p = cycle / 0.95
@@ -837,6 +1115,60 @@ struct FestiveParticlesOverlay: View {
                     with: .color(Color.white.opacity(fade * 0.95))
                 )
             }
+
+        case .superhero:
+            // Heroic rising golden lightning bolts + dynamic comic stars + diagonal energy streaks!
+            for seed in ParticleBank.seeds.prefix(20) {
+                let progress = (seed.yOffset + time * (seed.speed * 1.15)).truncatingRemainder(dividingBy: 1.0)
+                let y = h + 30.0 - progress * (h + 60.0)
+                let x = seed.xNorm * w + sin(time * 1.4 + seed.phase) * (seed.drift * 0.7)
+                let alpha = (isDark ? 0.76 : 0.62) * seed.depth
+
+                if seed.variant == 0 || seed.variant == 1 {
+                    // Mini golden comic lightning bolt
+                    let s = seed.size * 1.15
+                    var bolt = Path()
+                    bolt.move(to: CGPoint(x: x + s * 0.14, y: y - s * 0.55))
+                    bolt.addLine(to: CGPoint(x: x - s * 0.34, y: y + s * 0.06))
+                    bolt.addLine(to: CGPoint(x: x - s * 0.02, y: y + s * 0.06))
+                    bolt.addLine(to: CGPoint(x: x - s * 0.18, y: y + s * 0.55))
+                    bolt.addLine(to: CGPoint(x: x + s * 0.36, y: y - s * 0.08))
+                    bolt.addLine(to: CGPoint(x: x + s * 0.04, y: y - s * 0.08))
+                    bolt.closeSubpath()
+                    let boltCol = seed.variant == 0
+                        ? Color(red: 1.0, green: 0.84, blue: 0.16).opacity(alpha)
+                        : Color(red: 0.24, green: 0.72, blue: 1.0).opacity(alpha)
+                    context.fill(bolt, with: .color(boltCol))
+                } else {
+                    // Glowing heroic star
+                    let r = seed.size * 0.56
+                    let starCol = seed.variant == 2
+                        ? Color(red: 0.95, green: 0.22, blue: 0.28).opacity(alpha * 0.85)
+                        : Color(red: 1.0, green: 0.86, blue: 0.26).opacity(alpha * 0.90)
+                    drawFourPointStar(in: &context, cx: x, cy: y, rOuter: r, rInner: r * 0.34, color: starCol)
+                }
+            }
+
+            // Periodic heroic diagonal energy streak every 4.5s
+            let cycle = time.truncatingRemainder(dividingBy: 4.5)
+            if cycle < 0.7 {
+                let p = cycle / 0.7
+                let sx = w * (0.05 + 0.85 * p)
+                let sy = h * (0.78 - 0.55 * p)
+                let fade = sin(p * .pi)
+                var streak = Path()
+                streak.move(to: CGPoint(x: sx, y: sy))
+                streak.addLine(to: CGPoint(x: sx - 52, y: sy + 34))
+                context.stroke(
+                    streak,
+                    with: .linearGradient(
+                        Gradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.22).opacity(fade * 0.85), Color(red: 0.14, green: 0.56, blue: 1.0).opacity(fade * 0.45), Color.clear]),
+                        startPoint: CGPoint(x: sx, y: sy),
+                        endPoint: CGPoint(x: sx - 52, y: sy + 34)
+                    ),
+                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                )
+            }
         }
     }
 
@@ -853,7 +1185,7 @@ struct FestiveParticlesOverlay: View {
     }
 }
 
-// MARK: - Visual Theme Picker Sheet (Updates App Icon + Logo + Frame + Backdrop Effects)
+// MARK: - Visual Theme Picker Sheet (7 Themes Including Superhero)
 
 struct FestiveThemePickerSheet: View {
     @ObservedObject var store: KidsTubeStore
@@ -872,6 +1204,7 @@ struct FestiveThemePickerSheet: View {
                         ForEach(FestiveTheme.allCases) { theme in
                             let selected = store.festiveTheme == theme
                             Button {
+                                HapticFeedback.selectionChanged()
                                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                     store.setFestiveTheme(theme)
                                 }
@@ -879,7 +1212,7 @@ struct FestiveThemePickerSheet: View {
                                 ZStack(alignment: .topTrailing) {
                                     VStack(spacing: 10) {
                                         KidsTubeBrandMark(compact: true, theme: theme)
-                                            .scaleEffect(1.25)
+                                            .scaleEffect(1.22)
                                             .padding(.top, 4)
 
                                         VStack(spacing: 2) {
@@ -892,7 +1225,7 @@ struct FestiveThemePickerSheet: View {
                                         }
                                     }
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 18)
+                                    .padding(.vertical, 16)
                                     .background(
                                         LinearGradient(
                                             colors: theme.previewGradientColors,

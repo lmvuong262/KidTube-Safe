@@ -165,7 +165,7 @@ enum ParentSectionTab: String, CaseIterable, Identifiable {
         case .channels: return "play.rectangle.on.rectangle.fill"
         case .videos: return "film.fill"
         case .kidsTime: return "person.2.fill"
-        case .themesSettings: return "paintpalette.fill"
+        case .themesSettings: return "slider.horizontal.3"
         }
     }
 
@@ -174,7 +174,7 @@ enum ParentSectionTab: String, CaseIterable, Identifiable {
         case .channels: return lang == .vi ? "Kênh" : "Channels"
         case .videos: return lang == .vi ? "Video" : "Videos"
         case .kidsTime: return lang == .vi ? "Bé" : "Kids"
-        case .themesSettings: return lang == .vi ? "Giao diện" : "Themes"
+        case .themesSettings: return lang == .vi ? "Cài đặt" : "Settings"
         }
     }
 }
@@ -323,14 +323,9 @@ private struct ParentChannelsManagerView: View {
     @State private var searchTask: Task<Void, Never>? = nil
     @State private var quickAddMode: ChannelModerationMode = .modeAAuto
     @State private var localFilter = ""
+    @State private var showCuratedStrip = true
     @State private var showReorderSheet = false
-
-    // Inline manual Video / Playlist add per channel
-    @State private var expandedAddChannelId: String? = nil
-    @State private var channelAddKind: Int = 1 // 0 = 1 Video, 1 = Playlist
-    @State private var inlineInput = ""
-    @State private var inlineTitle = ""
-    @State private var isAddingInlinePlaylist = false
+    @State private var playlistPickerChannel: ManagedChannel? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
 
@@ -351,7 +346,7 @@ private struct ParentChannelsManagerView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                // Card 1: Real-Time YouTube Search
+                // Section 1: Real-Time YouTube Channel Search
                 VStack(spacing: 10) {
                     HStack(spacing: 9) {
                         Image(systemName: "magnifyingglass")
@@ -389,7 +384,7 @@ private struct ParentChannelsManagerView: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                     .clipShape(Capsule())
 
-                    // Compact 3-Icon Mode Selector (Default = All Channel Videos)
+                    // Compact 3-Mode Selector for Newly Added Channels
                     HStack(spacing: 8) {
                         modeChip(.modeAAuto, icon: "play.square.stack.fill", label: store.language == .vi ? "Tất cả video" : "All Videos")
                         modeChip(.modeBPending, icon: "checkmark.shield.fill", label: store.language == .vi ? "Chờ duyệt" : "Queue")
@@ -458,102 +453,133 @@ private struct ParentChannelsManagerView: View {
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Card 2: Recommended Curated Channels (Horizontal 1-Tap Carousel)
+                // Section 2: Collapsible Curated Channels Strip
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "star.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(BrandPalette.softYellow)
-                        Text(store.language == .vi ? "Gợi ý nhanh" : "Curated")
-                            .font(.system(.footnote, design: .rounded).weight(.bold))
-                            .foregroundStyle(.secondary)
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            showCuratedStrip.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "star.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(BrandPalette.softYellow)
+                            Text(store.language == .vi ? "Gợi ý nhanh" : "Curated")
+                                .font(.system(.footnote, design: .rounded).weight(.bold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: showCuratedStrip ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 4)
                     }
-                    .padding(.horizontal, 4)
+                    .buttonStyle(.plain)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(CuratedCatalog.presets) { preset in
-                                let added = store.isChannelAdded(preset.channelId)
-                                Button {
-                                    if added {
-                                        store.removeChannel(byId: preset.channelId)
-                                    } else {
-                                        store.addChannelFromPreset(preset)
-                                    }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        ChannelAvatarView(name: preset.name, colorHex: preset.avatarHex, avatarURLString: nil, size: 30)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(preset.name)
-                                                .font(.system(.caption, design: .rounded).weight(.bold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(preset.category.title(lang: store.language))
-                                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                                .foregroundStyle(preset.category.accentColor)
+                    if showCuratedStrip {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 9) {
+                                ForEach(CuratedCatalog.presets) { preset in
+                                    let added = store.isChannelAdded(preset.channelId)
+                                    Button {
+                                        if added {
+                                            store.removeChannel(byId: preset.channelId)
+                                        } else {
+                                            store.addChannelFromPreset(preset)
                                         }
-                                        Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
-                                            .font(.system(size: 18))
-                                            .foregroundStyle(added ? .green : accent)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            ChannelAvatarView(name: preset.name, colorHex: preset.avatarHex, avatarURLString: nil, size: 28)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(preset.name)
+                                                    .font(.system(.caption, design: .rounded).weight(.bold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Text(preset.category.title(lang: store.language))
+                                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                                    .foregroundStyle(preset.category.accentColor)
+                                            }
+                                            Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
+                                                .font(.system(size: 17))
+                                                .foregroundStyle(added ? .green : accent)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color(uiColor: .systemBackground))
+                                        .clipShape(Capsule())
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(Color(uiColor: .systemBackground))
-                                    .clipShape(Capsule())
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
                 }
 
-                // Card 3: My Added Channels List (with Per-Channel Playlist / Video Add & Default All-Videos Mode)
+                // Section 3: Subscribed Channels Management
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: "play.rectangle.on.rectangle.fill")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(accent)
-                            Text("\(store.language == .vi ? "Kênh của bé" : "Channels") (\(store.channels.count))")
-                                .font(.system(.footnote, design: .rounded).weight(.bold))
-                                .foregroundStyle(.secondary)
-                        }
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.rectangle.on.rectangle.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(accent)
+                        Text("\(store.language == .vi ? "Kênh của bé" : "Channels") (\(store.channels.count))")
+                            .font(.system(.footnote, design: .rounded).weight(.bold))
+                            .foregroundStyle(.secondary)
+
                         Spacer()
-                        HStack(spacing: 6) {
-                            if store.channels.count > 1 {
-                                Button {
-                                    HapticFeedback.selectionChanged()
-                                    showReorderSheet = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "arrow.up.arrow.down")
-                                            .font(.system(size: 10, weight: .bold))
-                                        Text(store.language == .vi ? "Sắp xếp" : "Reorder")
-                                            .font(.caption2.weight(.bold))
-                                    }
+
+                        if let firstCh = store.channels.first {
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                playlistPickerChannel = firstCh
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "list.bullet.rectangle")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(store.language == .vi ? "Duyệt Playlist" : "Playlists")
+                                        .font(.caption2.weight(.bold))
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.purple.opacity(0.14))
+                                .foregroundStyle(.purple)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if store.channels.count > 1 {
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                showReorderSheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(store.language == .vi ? "Sắp xếp" : "Order")
+                                        .font(.caption2.weight(.bold))
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(BrandPalette.blue.opacity(0.14))
+                                .foregroundStyle(BrandPalette.blue)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if hasNonDefaultChannels {
+                            Button {
+                                store.setAllChannelsToDefaultAutoMode()
+                            } label: {
+                                Text(store.language == .vi ? "Mặc định" : "Default")
+                                    .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 5)
-                                    .background(BrandPalette.blue.opacity(0.14))
-                                    .foregroundStyle(BrandPalette.blue)
+                                    .background(accent.opacity(0.14))
+                                    .foregroundStyle(accent)
                                     .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
                             }
-
-                            if hasNonDefaultChannels {
-                                Button {
-                                    store.setAllChannelsToDefaultAutoMode()
-                                } label: {
-                                    Text(store.language == .vi ? "Mặc định" : "Default")
-                                        .font(.caption2.weight(.bold))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(accent.opacity(0.14))
-                                        .foregroundStyle(accent)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 4)
@@ -562,7 +588,7 @@ private struct ParentChannelsManagerView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "line.3.horizontal.decrease.circle")
                                 .foregroundStyle(.secondary)
-                            TextField(store.language == .vi ? "Lọc kênh..." : "Filter...", text: $localFilter)
+                            TextField(store.language == .vi ? "Lọc kênh đã đăng ký..." : "Filter channels...", text: $localFilter)
                                 .font(.caption)
                                 .textInputAutocapitalization(.never)
                         }
@@ -574,9 +600,9 @@ private struct ParentChannelsManagerView: View {
 
                     ForEach(filteredMyChannels) { ch in
                         let videoCount = store.visibleVideoCount(for: ch)
-                        let isExpandedAdd = expandedAddChannelId == ch.id
 
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 9) {
+                            // Row 1: Identity + Prominent Playlist Browser Button + Refresh + Safe Overflow Menu
                             HStack(spacing: 10) {
                                 ChannelAvatarView(
                                     name: ch.name,
@@ -586,13 +612,22 @@ private struct ParentChannelsManagerView: View {
                                 )
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(ch.name)
-                                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                        .lineLimit(1)
+                                    HStack(spacing: 5) {
+                                        Text(ch.name)
+                                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                            .lineLimit(1)
+                                        if ch.status == .locked {
+                                            Image(systemName: "lock.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(BrandPalette.red)
+                                        }
+                                    }
+
                                     HStack(spacing: 6) {
-                                        Label("\(videoCount)", systemImage: ch.isRestrictedToPlaylists ? "text.badge.checkmark" : "play.rectangle.fill")
+                                        Label("\(videoCount)", systemImage: ch.isRestrictedToPlaylists ? "list.bullet.rectangle" : "play.rectangle.fill")
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(ch.isRestrictedToPlaylists ? Color.purple : .secondary)
+
                                         if ch.isRestrictedToPlaylists {
                                             Text(store.language == .vi ? "Chỉ Playlist" : "Playlist Only")
                                                 .font(.system(size: 10, weight: .bold, design: .rounded))
@@ -602,46 +637,68 @@ private struct ParentChannelsManagerView: View {
                                                 .foregroundStyle(.purple)
                                                 .clipShape(Capsule())
                                         }
-                                        if ch.status == .locked {
-                                            Image(systemName: "lock.fill")
-                                                .font(.caption2)
-                                                .foregroundStyle(BrandPalette.red)
-                                        }
                                     }
                                 }
 
                                 Spacer(minLength: 4)
 
-                                // Compact Circular Action Buttons
-                                HStack(spacing: 6) {
-                                    iconCircleBtn(isExpandedAdd ? "xmark" : "plus.rectangle.on.folder.fill", tint: .purple) {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                            if isExpandedAdd {
-                                                expandedAddChannelId = nil
-                                            } else {
-                                                expandedAddChannelId = ch.id
-                                                channelAddKind = 1
-                                                inlineInput = ""
-                                                inlineTitle = ""
-                                            }
-                                        }
+                                // Prominent Playlist Picker Pill
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    playlistPickerChannel = ch
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "list.bullet.rectangle")
+                                            .font(.system(size: 11, weight: .bold))
+                                        Text(ch.playlists.isEmpty ? "Playlist" : "\(ch.playlists.count)")
+                                            .font(.system(size: 11, weight: .bold, design: .rounded))
                                     }
-                                    iconCircleBtn("arrow.clockwise", tint: BrandPalette.blue) {
-                                        store.syncSingleChannel(ch)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color.purple.opacity(0.14))
+                                    .foregroundStyle(.purple)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                iconCircleBtn("arrow.clockwise", tint: BrandPalette.blue) {
+                                    store.syncSingleChannel(ch)
+                                }
+
+                                // Overflow Menu prevents accidental Lock/Delete taps
+                                Menu {
+                                    Button {
+                                        playlistPickerChannel = ch
+                                    } label: {
+                                        Label(store.language == .vi ? "Duyệt & Chọn Playlist" : "Browse Playlists", systemImage: "list.bullet.rectangle")
                                     }
-                                    iconCircleBtn(
-                                        ch.status == .locked ? "lock.open.fill" : "lock.fill",
-                                        tint: ch.status == .locked ? .green : .orange
-                                    ) {
+                                    Button {
                                         store.setChannelStatus(ch, status: ch.status == .locked ? .approved : .locked)
+                                    } label: {
+                                        Label(
+                                            ch.status == .locked
+                                                ? (store.language == .vi ? "Mở khóa kênh" : "Unlock Channel")
+                                                : (store.language == .vi ? "Tạm khóa kênh" : "Lock Channel"),
+                                            systemImage: ch.status == .locked ? "lock.open.fill" : "lock.fill"
+                                        )
                                     }
-                                    iconCircleBtn("trash.fill", tint: BrandPalette.red) {
+                                    Divider()
+                                    Button(role: .destructive) {
                                         store.removeChannel(ch)
+                                    } label: {
+                                        Label(store.language == .vi ? "Xóa kênh" : "Remove Channel", systemImage: "trash.fill")
                                     }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 30, height: 30)
+                                        .background(Color(uiColor: .secondarySystemFill))
+                                        .clipShape(Circle())
                                 }
                             }
 
-                            // Category + Display Mode Menu Row
+                            // Row 2: Category Picker + Display Mode Menu
                             HStack(spacing: 8) {
                                 Menu {
                                     ForEach(LearningCategory.contentCategories) { cat in
@@ -688,7 +745,7 @@ private struct ParentChannelsManagerView: View {
                                     HStack(spacing: 4) {
                                         Text(
                                             ch.isRestrictedToPlaylists
-                                                ? (store.language == .vi ? "Playlist (\(ch.playlists.count))" : "Playlist (\(ch.playlists.count))")
+                                                ? (store.language == .vi ? "Chỉ Playlist (\(ch.playlists.count))" : "Playlists (\(ch.playlists.count))")
                                                 : ch.moderationMode.shortTag(lang: store.language)
                                         )
                                         Image(systemName: "chevron.down").font(.system(size: 9))
@@ -704,14 +761,14 @@ private struct ParentChannelsManagerView: View {
                                 Spacer()
                             }
 
-                            // Active Playlists Chips attached to this channel
+                            // Active Playlist Chips (removable directly)
                             if !ch.playlists.isEmpty {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
                                         ForEach(ch.playlists) { pl in
                                             HStack(spacing: 5) {
                                                 Image(systemName: "list.bullet.rectangle")
-                                                    .font(.system(size: 10, weight: .bold))
+                                                    .font(.system(size: 9, weight: .bold))
                                                 Text("\(pl.title) (\(pl.videoIDs.count))")
                                                     .font(.system(size: 10, weight: .bold, design: .rounded))
                                                     .lineLimit(1)
@@ -725,89 +782,13 @@ private struct ParentChannelsManagerView: View {
                                                 .buttonStyle(.plain)
                                             }
                                             .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
+                                            .padding(.vertical, 4)
                                             .background(Color.purple.opacity(0.10))
                                             .foregroundStyle(.purple)
                                             .clipShape(Capsule())
                                         }
                                     }
                                 }
-                            }
-
-                            // Inline Per-Channel Manual Video / Playlist Drawer
-                            if isExpandedAdd {
-                                VStack(spacing: 8) {
-                                    HStack(spacing: 6) {
-                                        inlineKindPill(title: store.language == .vi ? "Thêm 1 Video" : "1 Video", icon: "play.rectangle.fill", selected: channelAddKind == 0) {
-                                            channelAddKind = 0
-                                        }
-                                        inlineKindPill(title: store.language == .vi ? "Thêm Playlist" : "Playlist", icon: "list.bullet.rectangle", selected: channelAddKind == 1) {
-                                            channelAddKind = 1
-                                        }
-                                    }
-
-                                    TextField(
-                                        channelAddKind == 1
-                                            ? (store.language == .vi ? "Dán link hoặc mã Playlist (PL...)" : "Paste Playlist URL or ID (PL...)")
-                                            : (store.language == .vi ? "Dán link hoặc ID video (11 ký tự)" : "Paste Video URL or ID"),
-                                        text: $inlineInput
-                                    )
-                                    .font(.caption)
-                                    .textInputAutocapitalization(.never)
-                                    .disableAutocorrection(true)
-                                    .padding(9)
-                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                                    HStack(spacing: 8) {
-                                        TextField(
-                                            channelAddKind == 1
-                                                ? (store.language == .vi ? "Tên Playlist (tùy chọn)" : "Playlist name (optional)")
-                                                : (store.language == .vi ? "Tiêu đề (tùy chọn)" : "Title (optional)"),
-                                            text: $inlineTitle
-                                        )
-                                        .font(.caption)
-                                        .padding(9)
-                                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                                        Button {
-                                            submitInlineAdd(for: ch)
-                                        } label: {
-                                            Group {
-                                                if isAddingInlinePlaylist {
-                                                    ProgressView().tint(.white)
-                                                } else {
-                                                    Image(systemName: "checkmark")
-                                                        .font(.system(size: 13, weight: .black))
-                                                        .foregroundStyle(.white)
-                                                }
-                                            }
-                                            .frame(width: 34, height: 34)
-                                            .background(channelAddKind == 1 ? Color.purple : accent)
-                                            .clipShape(Circle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .disabled(isAddingInlinePlaylist || inlineInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                                    }
-
-                                    if channelAddKind == 1 {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "info.circle.fill")
-                                                .font(.caption2)
-                                                .foregroundStyle(.purple)
-                                            Text(store.language == .vi
-                                                 ? "Khi thêm Playlist, bé mở kênh \(ch.name) sẽ chỉ xem được các video trong Playlist đó."
-                                                 : "Adding a Playlist restricts \(ch.name) to videos inside that Playlist only.")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                }
-                                .padding(10)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.55))
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                         }
                         .padding(12)
@@ -818,52 +799,17 @@ private struct ParentChannelsManagerView: View {
             }
             .padding(14)
         }
-        .onAppear { quickAddMode = .modeAAuto }
+        .onAppear {
+            quickAddMode = .modeAAuto
+            if store.channels.count >= 4 {
+                showCuratedStrip = false
+            }
+        }
         .sheet(isPresented: $showReorderSheet) {
             ChannelReorderSheet(store: store)
         }
-    }
-
-    private func inlineKindPill(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .bold))
-                Text(title)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(selected ? Color.purple : Color(uiColor: .systemBackground))
-            .foregroundStyle(selected ? .white : .primary)
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func submitInlineAdd(for channel: ManagedChannel) {
-        let input = inlineInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = inlineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty else { return }
-
-        if channelAddKind == 0 {
-            store.addManualVideo(urlOrId: input, title: title, category: nil, channelId: channel.id)
-            inlineInput = ""
-            inlineTitle = ""
-            expandedAddChannelId = nil
-        } else {
-            Task {
-                isAddingInlinePlaylist = true
-                let ok = await store.addManualPlaylist(urlOrId: input, customTitle: title, channelId: channel.id)
-                await MainActor.run {
-                    isAddingInlinePlaylist = false
-                    if ok {
-                        inlineInput = ""
-                        inlineTitle = ""
-                        expandedAddChannelId = nil
-                    }
-                }
-            }
+        .sheet(item: $playlistPickerChannel) { targetCh in
+            ChannelPlaylistPickerSheet(store: store, initialChannel: targetCh)
         }
     }
 
@@ -892,9 +838,9 @@ private struct ParentChannelsManagerView: View {
     private func iconCircleBtn(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(tint)
-                .frame(width: 32, height: 32)
+                .frame(width: 30, height: 30)
                 .background(tint.opacity(0.12))
                 .clipShape(Circle())
         }
@@ -931,6 +877,675 @@ private struct ParentChannelsManagerView: View {
                 await MainActor.run {
                     self.searchError = error.localizedDescription
                     self.isSearching = false
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Unified Subscribed-Channel Playlist Browser Sheet (Switch Channels + Tap to Check/Uncheck Playlists)
+
+private struct ChannelPlaylistPickerSheet: View {
+    @ObservedObject var store: KidsTubeStore
+    let initialChannel: ManagedChannel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var activeChannelId: String = ""
+    @State private var activeMode: Int = 0 // 0 = Browse Channel Playlists, 1 = Manual Link
+    @State private var playlistsByChannel: [String: [YouTubeChannelPlaylistSummary]] = [:]
+    @State private var isLoadingPlaylists = false
+    @State private var loadError: String? = nil
+    @State private var filterText = ""
+    @State private var checkedIDs = Set<String>()
+    @State private var isSavingSelection = false
+
+    // Manual link tab state
+    @State private var manualKind: Int = 1 // 0 = 1 Video, 1 = Playlist
+    @State private var manualInput = ""
+    @State private var manualTitle = ""
+    @State private var isAddingManual = false
+
+    private var accent: Color { store.festiveTheme.accentColor }
+
+    private var liveChannel: ManagedChannel {
+        store.channels.first(where: { $0.id == activeChannelId }) ?? initialChannel
+    }
+
+    private var channelPlaylists: [YouTubeChannelPlaylistSummary] {
+        playlistsByChannel[liveChannel.id] ?? []
+    }
+
+    private var savedPlaylistIDSet: Set<String> {
+        Set(liveChannel.playlists.map { $0.id })
+    }
+
+    private var filteredChannelPlaylists: [YouTubeChannelPlaylistSummary] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return channelPlaylists }
+        return channelPlaylists.filter { $0.title.lowercased().contains(q) }
+    }
+
+    private var newlyCheckedSummaries: [YouTubeChannelPlaylistSummary] {
+        channelPlaylists.filter { checkedIDs.contains($0.id) && !savedPlaylistIDSet.contains($0.id) }
+    }
+
+    private var uncheckedSavedIDs: Set<String> {
+        let visibleIDs = Set(channelPlaylists.map { $0.id })
+        return savedPlaylistIDSet.intersection(visibleIDs).subtracting(checkedIDs)
+    }
+
+    private var hasPendingChanges: Bool {
+        !newlyCheckedSummaries.isEmpty || !uncheckedSavedIDs.isEmpty
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                // Top Bar: Subscribed Channels Switcher + Mode Tabs
+                VStack(spacing: 10) {
+                    if store.channels.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(store.channels) { ch in
+                                    let isCurrent = ch.id == liveChannel.id
+                                    Button {
+                                        guard !isCurrent else { return }
+                                        HapticFeedback.selectionChanged()
+                                        switchToChannel(ch)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            ChannelAvatarView(
+                                                name: ch.name,
+                                                colorHex: ch.avatarColorHex,
+                                                avatarURLString: ch.avatarURL,
+                                                size: 24
+                                            )
+                                            Text(ch.name)
+                                                .font(.system(.caption2, design: .rounded).weight(.bold))
+                                                .lineLimit(1)
+                                            if !ch.playlists.isEmpty {
+                                                Text("\(ch.playlists.count)")
+                                                    .font(.system(size: 9, weight: .black, design: .rounded))
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(isCurrent ? Color.white.opacity(0.26) : Color.purple.opacity(0.16))
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(isCurrent ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
+                                        .foregroundStyle(isCurrent ? .white : .primary)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        ChannelAvatarView(
+                            name: liveChannel.name,
+                            colorHex: liveChannel.avatarColorHex,
+                            avatarURLString: liveChannel.avatarURL,
+                            size: 36
+                        )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(liveChannel.name)
+                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                                .lineLimit(1)
+                            Text(
+                                liveChannel.isRestrictedToPlaylists
+                                    ? (store.language == .vi ? "Chỉ xem Playlist (\(liveChannel.playlists.count)) • \(store.visibleVideoCount(for: liveChannel)) video" : "Playlists (\(liveChannel.playlists.count)) • \(store.visibleVideoCount(for: liveChannel)) videos")
+                                    : (store.language == .vi ? "Đang hiện tất cả video • \(store.visibleVideoCount(for: liveChannel)) video" : "All channel videos • \(store.visibleVideoCount(for: liveChannel))")
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(liveChannel.isRestrictedToPlaylists ? Color.purple : .secondary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if activeMode == 0 {
+                            Button {
+                                Task { await loadChannelPlaylists(forceRefresh: true) }
+                            } label: {
+                                Group {
+                                    if isLoadingPlaylists {
+                                        ProgressView()
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.purple)
+                                    }
+                                }
+                                .frame(width: 32, height: 32)
+                                .background(Color.purple.opacity(0.12))
+                                .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isLoadingPlaylists)
+                        }
+                    }
+
+                    // 2-Segment Mode Switcher
+                    HStack(spacing: 8) {
+                        modePill(
+                            title: store.language == .vi ? "Duyệt Playlist kênh" : "Channel Playlists",
+                            icon: "list.bullet.rectangle",
+                            selected: activeMode == 0
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.16)) { activeMode = 0 }
+                        }
+                        modePill(
+                            title: store.language == .vi ? "Dán link thủ công" : "Paste Link",
+                            icon: "link",
+                            selected: activeMode == 1
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.16)) { activeMode = 1 }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(uiColor: .systemBackground))
+                .overlay(Divider().opacity(0.35), alignment: .bottom)
+
+                if activeMode == 0 {
+                    browseChannelPlaylistsBody
+                } else {
+                    manualLinkBody
+                }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(store.language == .vi ? "Duyệt Playlist theo kênh" : "Channel Playlists")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text(store.language == .vi ? "Xong" : "Done")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .onAppear {
+            if activeChannelId.isEmpty {
+                activeChannelId = initialChannel.id
+                checkedIDs = Set(liveChannel.playlists.map { $0.id })
+            }
+        }
+        .task {
+            if activeChannelId.isEmpty {
+                activeChannelId = initialChannel.id
+                checkedIDs = Set(liveChannel.playlists.map { $0.id })
+            }
+            await loadChannelPlaylists(forceRefresh: false)
+        }
+    }
+
+    private var browseChannelPlaylistsBody: some View {
+        VStack(spacing: 0) {
+            if !channelPlaylists.isEmpty {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField(store.language == .vi ? "Tìm playlist..." : "Filter playlists...", text: $filterText)
+                            .font(.caption)
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                        if !filterText.isEmpty {
+                            Button { filterText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(Capsule())
+
+                    let allVisibleChecked = !filteredChannelPlaylists.isEmpty && filteredChannelPlaylists.allSatisfy { checkedIDs.contains($0.id) }
+                    Button {
+                        HapticFeedback.selectionChanged()
+                        if allVisibleChecked {
+                            for pl in filteredChannelPlaylists { checkedIDs.remove(pl.id) }
+                        } else {
+                            for pl in filteredChannelPlaylists { checkedIDs.insert(pl.id) }
+                        }
+                    } label: {
+                        Text(
+                            allVisibleChecked
+                                ? (store.language == .vi ? "Bỏ hết" : "Clear")
+                                : (store.language == .vi ? "Chọn hết" : "All")
+                        )
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.purple.opacity(0.14))
+                        .foregroundStyle(.purple)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            }
+
+            if isLoadingPlaylists && channelPlaylists.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .scaleEffect(1.15)
+                        .tint(.purple)
+                    Text(store.language == .vi ? "Đang quét danh sách Playlist của \(liveChannel.name)..." : "Loading channel playlists...")
+                        .font(.system(.footnote, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else if let err = loadError, channelPlaylists.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.orange)
+                    Text(err)
+                        .font(.system(.footnote, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await loadChannelPlaylists(forceRefresh: true) }
+                        } label: {
+                            Label(store.language == .vi ? "Thử lại" : "Retry", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.purple)
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation { activeMode = 1 }
+                        } label: {
+                            Label(store.language == .vi ? "Dán link" : "Paste Link", systemImage: "link")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color(uiColor: .systemBackground))
+                                .foregroundStyle(.primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else if filteredChannelPlaylists.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.system(size: 38))
+                        .foregroundStyle(.purple.opacity(0.5))
+                    Text(
+                        channelPlaylists.isEmpty
+                            ? (store.language == .vi ? "Kênh \(liveChannel.name) chưa có Playlist công khai trên YouTube." : "No public playlists found.")
+                            : (store.language == .vi ? "Không tìm thấy Playlist khớp từ khóa." : "No matching playlists.")
+                    )
+                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                    if channelPlaylists.isEmpty {
+                        Button {
+                            withAnimation { activeMode = 1 }
+                        } label: {
+                            Label(store.language == .vi ? "Dán link Playlist / Video thủ công" : "Paste Playlist / Video URL", systemImage: "link")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.purple)
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 9) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.purple)
+                            Text(
+                                store.language == .vi
+                                    ? "Bấm để chọn hoặc bỏ chọn Playlist — bấm Lưu lựa chọn để áp dụng ngay cho kênh \(liveChannel.name)."
+                                    : "Tap playlists to check or uncheck, then tap Save to apply."
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 2)
+
+                        ForEach(filteredChannelPlaylists) { pl in
+                            let isChecked = checkedIDs.contains(pl.id)
+                            let isSaved = savedPlaylistIDSet.contains(pl.id)
+
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                if isChecked {
+                                    checkedIDs.remove(pl.id)
+                                } else {
+                                    checkedIDs.insert(pl.id)
+                                }
+                            } label: {
+                                HStack(spacing: 11) {
+                                    Color(uiColor: .secondarySystemFill)
+                                        .frame(width: 96, height: 54)
+                                        .overlay(
+                                            SafeThumbnailView(
+                                                url: pl.thumbnailURL,
+                                                fallbackIcon: "list.bullet.rectangle",
+                                                maxPixelSize: 360
+                                            )
+                                        )
+                                        .clipped()
+                                        .overlay(
+                                            Group {
+                                                if !pl.videoCountText.isEmpty {
+                                                    HStack(spacing: 3) {
+                                                        Image(systemName: "list.bullet.rectangle")
+                                                            .font(.system(size: 8, weight: .bold))
+                                                        Text(pl.videoCountText)
+                                                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                    }
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.black.opacity(0.76))
+                                                    .foregroundStyle(.white)
+                                                    .clipShape(Capsule())
+                                                    .padding(4)
+                                                }
+                                            },
+                                            alignment: .bottomTrailing
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(pl.title)
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        if isSaved && isChecked {
+                                            Text(store.language == .vi ? "Đang bật trên kênh" : "Active on channel")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.green)
+                                        } else if isSaved && !isChecked {
+                                            Text(store.language == .vi ? "Sẽ gỡ khi lưu" : "Will remove on save")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                .foregroundStyle(BrandPalette.red)
+                                        } else if isChecked {
+                                            Text(store.language == .vi ? "Sẽ thêm khi lưu" : "Will add on save")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.purple)
+                                        } else if !pl.videoCountText.isEmpty {
+                                            Text(pl.videoCountText)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundStyle(isChecked ? (isSaved ? Color.green : Color.purple) : .secondary.opacity(0.45))
+                                }
+                                .padding(9)
+                                .background(Color(uiColor: .systemBackground))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(isChecked ? (isSaved ? Color.green.opacity(0.7) : Color.purple) : Color.clear, lineWidth: 1.6)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .padding(.bottom, hasPendingChanges ? 84 : 20)
+                }
+            }
+
+            if hasPendingChanges {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button {
+                        saveCheckedSelection()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isSavingSelection {
+                                ProgressView().tint(.white)
+                                Text(store.language == .vi ? "Đang tải & cập nhật Playlist..." : "Updating playlists...")
+                            } else {
+                                Image(systemName: "checkmark.circle.fill")
+                                Text(saveButtonTitle)
+                            }
+                        }
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.purple)
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSavingSelection)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .systemBackground))
+                }
+            }
+        }
+    }
+
+    private var saveButtonTitle: String {
+        let addCnt = newlyCheckedSummaries.count
+        let remCnt = uncheckedSavedIDs.count
+        if store.language == .vi {
+            if addCnt > 0 && remCnt > 0 {
+                return "Lưu lựa chọn (+\(addCnt), -\(remCnt) Playlist)"
+            } else if addCnt > 0 {
+                return "Thêm \(addCnt) Playlist đã chọn"
+            } else {
+                return "Gỡ \(remCnt) Playlist đã bỏ chọn"
+            }
+        } else {
+            if addCnt > 0 && remCnt > 0 {
+                return "Save Changes (+\(addCnt), -\(remCnt))"
+            } else if addCnt > 0 {
+                return "Add \(addCnt) Selected Playlist(s)"
+            } else {
+                return "Remove \(remCnt) Playlist(s)"
+            }
+        }
+    }
+
+    private var manualLinkBody: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 12) {
+                VStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        modePill(
+                            title: store.language == .vi ? "Dán Playlist" : "Playlist URL",
+                            icon: "list.bullet.rectangle",
+                            selected: manualKind == 1
+                        ) { manualKind = 1 }
+                        modePill(
+                            title: store.language == .vi ? "Dán 1 Video" : "1 Video URL",
+                            icon: "play.rectangle.fill",
+                            selected: manualKind == 0
+                        ) { manualKind = 0 }
+                    }
+
+                    TextField(
+                        manualKind == 1
+                            ? (store.language == .vi ? "Link hoặc ID Playlist YouTube (list=PL...)" : "Playlist URL or ID (PL...)")
+                            : (store.language == .vi ? "Link hoặc ID Video YouTube (11 ký tự)" : "Video URL or ID"),
+                        text: $manualInput
+                    )
+                    .font(.subheadline)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .padding(11)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    TextField(
+                        manualKind == 1
+                            ? (store.language == .vi ? "Tên Playlist (tùy chọn)" : "Playlist title (optional)")
+                            : (store.language == .vi ? "Tiêu đề Video (tùy chọn)" : "Video title (optional)"),
+                        text: $manualTitle
+                    )
+                    .font(.subheadline)
+                    .padding(11)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Button {
+                        submitManualLink()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isAddingManual {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "checkmark.circle.fill")
+                            }
+                            Text(
+                                manualKind == 1
+                                    ? (store.language == .vi ? "Tải & Thêm Playlist" : "Fetch & Add Playlist")
+                                    : (store.language == .vi ? "Thêm Video vào kênh" : "Add Video")
+                            )
+                        }
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(manualKind == 1 ? Color.purple : accent)
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isAddingManual || manualInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(14)
+                .background(Color(uiColor: .systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .padding(14)
+        }
+    }
+
+    private func modePill(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                Text(title)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(selected ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
+            .foregroundStyle(selected ? .white : .primary)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func switchToChannel(_ ch: ManagedChannel) {
+        activeChannelId = ch.id
+        filterText = ""
+        loadError = nil
+        checkedIDs = Set(ch.playlists.map { $0.id })
+        Task { await loadChannelPlaylists(forceRefresh: false) }
+    }
+
+    private func loadChannelPlaylists(forceRefresh: Bool) async {
+        let target = liveChannel
+        if !forceRefresh, let cached = playlistsByChannel[target.id], !cached.isEmpty {
+            return
+        }
+        isLoadingPlaylists = true
+        loadError = nil
+        do {
+            let list = try await YouTubeSyncService.fetchChannelPlaylists(for: target, limit: 60)
+            await MainActor.run {
+                self.playlistsByChannel[target.id] = list
+                self.checkedIDs = Set(self.liveChannel.playlists.map { $0.id })
+                self.isLoadingPlaylists = false
+            }
+        } catch {
+            await MainActor.run {
+                self.loadError = error.localizedDescription
+                self.isLoadingPlaylists = false
+            }
+        }
+    }
+
+    private func saveCheckedSelection() {
+        let addList = newlyCheckedSummaries
+        let remSet = uncheckedSavedIDs
+        let chId = liveChannel.id
+        Task {
+            isSavingSelection = true
+            _ = await store.applyPlaylistSelection(addSummaries: addList, removeIDs: remSet, for: chId)
+            await MainActor.run {
+                isSavingSelection = false
+                checkedIDs = Set(liveChannel.playlists.map { $0.id })
+            }
+        }
+    }
+
+    private func submitManualLink() {
+        let input = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = manualTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+
+        if manualKind == 0 {
+            store.addManualVideo(urlOrId: input, title: title, category: nil, channelId: liveChannel.id)
+            manualInput = ""
+            manualTitle = ""
+        } else {
+            Task {
+                isAddingManual = true
+                let ok = await store.addManualPlaylist(urlOrId: input, customTitle: title, channelId: liveChannel.id)
+                await MainActor.run {
+                    isAddingManual = false
+                    if ok {
+                        manualInput = ""
+                        manualTitle = ""
+                        checkedIDs = Set(liveChannel.playlists.map { $0.id })
+                        withAnimation { activeMode = 0 }
+                    }
                 }
             }
         }
@@ -1094,18 +1709,20 @@ private struct ChannelReorderSheet: View {
     }
 }
 
-// MARK: - Tab 2: Modern Visual Video & Shorts Moderation
+// MARK: - Tab 2: Modern Visual Video & Shorts Moderation (Paginated for 60fps Smoothness)
 
 private struct ParentVideosManagerView: View {
     @ObservedObject var store: KidsTubeStore
     @State private var statusFilter: VideoApprovalStatus = .approved
     @State private var filterChannelId: String? = nil
+    @State private var displayLimit: Int = 45
     @State private var showManualAdd = false
-    @State private var manualAddType: Int = 1 // Default to Playlist option for quick adding
+    @State private var manualAddType: Int = 1 // 0 = 1 Video, 1 = Playlist
     @State private var manualVideoInput = ""
     @State private var manualVideoTitle = ""
     @State private var manualVideoChannelId = ""
     @State private var isAddingPlaylist = false
+    @State private var videoTabPickerChannel: ManagedChannel? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
 
@@ -1130,52 +1747,13 @@ private struct ParentVideosManagerView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 12) {
-                // Shorts Master Card (Visual Bolt Icon + Count + Switch)
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(accent.opacity(0.14))
-                            .frame(width: 42, height: 42)
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(accent)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("Shorts")
-                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
-                            Text("\(store.totalShortsCount)")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color(uiColor: .secondarySystemFill))
-                                .clipShape(Capsule())
-                        }
-                        Text(store.allowShorts ? (store.language == .vi ? "Đang bật" : "Visible") : (store.language == .vi ? "Đang ẩn" : "Hidden"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(store.allowShorts ? .green : .secondary)
-                    }
-
-                    Spacer()
-
-                    Toggle("", isOn: Binding(
-                        get: { store.allowShorts },
-                        set: { store.setAllowShorts($0) }
-                    ))
-                    .labelsHidden()
-                    .tint(accent)
-                }
-                .padding(12)
-                .background(Color(uiColor: .systemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                // Channel Filter Strip (inspect any channel's full video/playlist list)
+                // 1. Horizontal Channel Filter Strip
                 if !store.channels.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
                             Button {
                                 filterChannelId = nil
+                                displayLimit = 45
                             } label: {
                                 Text(store.language == .vi ? "Tất cả kênh" : "All Channels")
                                     .font(.system(.caption2, design: .rounded).weight(.bold))
@@ -1192,12 +1770,11 @@ private struct ParentVideosManagerView: View {
                                 Button {
                                     filterChannelId = active ? nil : ch.id
                                     manualVideoChannelId = ch.id
+                                    displayLimit = 45
                                 } label: {
-                                    HStack(spacing: 5) {
-                                        Text(ch.name)
-                                            .lineLimit(1)
-                                        Text("(\(store.visibleVideoCount(for: ch)))")
-                                            .opacity(0.8)
+                                    HStack(spacing: 4) {
+                                        Text(ch.name).lineLimit(1)
+                                        Text("(\(store.visibleVideoCount(for: ch)))").opacity(0.8)
                                     }
                                     .font(.system(.caption2, design: .rounded).weight(.bold))
                                     .padding(.horizontal, 11)
@@ -1212,7 +1789,7 @@ private struct ParentVideosManagerView: View {
                     }
                 }
 
-                // Filter Pills + Live Counts
+                // 2. Status Filter Pills
                 HStack(spacing: 8) {
                     let approvedCnt = store.videos.filter { $0.status == .approved }.count
                     let blockedCnt = store.videos.filter { $0.status == .blocked }.count
@@ -1221,66 +1798,83 @@ private struct ParentVideosManagerView: View {
                     statusPill(.blocked, label: "\(store.language == .vi ? "Chặn" : "Block") (\(blockedCnt))")
                 }
 
-                HStack(spacing: 8) {
-                    Button {
-                        store.recategorizeAllVideos()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                            Text(store.language == .vi ? "Phân loại" : "Auto-Tag")
-                        }
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .systemBackground))
-                        .foregroundStyle(accent)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    if !store.pendingVideos.isEmpty {
+                // 3. Compact Action Toolbar (Shorts Pill + Auto-Tag + Approve All + Add)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
                         Button {
-                            store.approveAllPendingVideos()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                showManualAdd.toggle()
+                            }
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "checkmark.circle.fill")
-                                Text(store.language == .vi ? "Duyệt hết" : "All")
+                            HStack(spacing: 4) {
+                                Image(systemName: showManualAdd ? "xmark" : "plus")
+                                Text(store.language == .vi ? "Video / Playlist" : "Add")
                             }
                             .font(.caption.weight(.bold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Color.green.opacity(0.15))
-                            .foregroundStyle(.green)
+                            .background(accent)
+                            .foregroundStyle(.white)
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                    }
 
-                    Spacer()
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            store.setAllowShorts(!store.allowShorts)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.fill")
+                                Text("Shorts: \(store.allowShorts ? (store.language == .vi ? "Bật" : "On") : (store.language == .vi ? "Ẩn" : "Off"))")
+                            }
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(store.allowShorts ? Color.green.opacity(0.16) : Color(uiColor: .systemBackground))
+                            .foregroundStyle(store.allowShorts ? .green : .secondary)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
 
-                    Button {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            showManualAdd.toggle()
+                        Button {
+                            store.recategorizeAllVideos()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                Text(store.language == .vi ? "Phân loại" : "Auto-Tag")
+                            }
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(uiColor: .systemBackground))
+                            .foregroundStyle(accent)
+                            .clipShape(Capsule())
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: showManualAdd ? "xmark" : "plus")
-                            Text(store.language == .vi ? "Video / Playlist" : "Add")
+                        .buttonStyle(.plain)
+
+                        if !store.pendingVideos.isEmpty {
+                            Button {
+                                store.approveAllPendingVideos()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                    Text(store.language == .vi ? "Duyệt hết" : "All")
+                                }
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.green.opacity(0.15))
+                                .foregroundStyle(.green)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(accent)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
                 }
 
-                // Expandable Manual Add by Channel (1 Video OR Playlist Option)
+                // 4. Expandable Manual Video / Playlist Card
                 if showManualAdd {
                     VStack(spacing: 10) {
-                        // Step 1: Select Channel
                         if !store.channels.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "play.rectangle.on.rectangle.fill")
@@ -1299,21 +1893,7 @@ private struct ParentVideosManagerView: View {
                             }
                         }
 
-                        // Step 2: Choose Add Option (1 Video vs Playlist)
                         HStack(spacing: 8) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) { manualAddType = 0 }
-                            } label: {
-                                Label(store.language == .vi ? "1 Video" : "1 Video", systemImage: "play.rectangle.fill")
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(manualAddType == 0 ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                    .foregroundStyle(manualAddType == 0 ? .white : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-
                             Button {
                                 withAnimation(.easeInOut(duration: 0.16)) { manualAddType = 1 }
                             } label: {
@@ -1326,11 +1906,52 @@ private struct ParentVideosManagerView: View {
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) { manualAddType = 0 }
+                            } label: {
+                                Label(store.language == .vi ? "1 Video" : "1 Video", systemImage: "play.rectangle.fill")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(manualAddType == 0 ? accent : Color(uiColor: .secondarySystemGroupedBackground))
+                                    .foregroundStyle(manualAddType == 0 ? .white : .primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if manualAddType == 1, let selCh = selectedManualChannel {
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                videoTabPickerChannel = selCh
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "rectangle.stack.fill")
+                                        .font(.caption.weight(.bold))
+                                    Text(
+                                        store.language == .vi
+                                            ? "Duyệt & chọn trực tiếp Playlist của \(selCh.name)"
+                                            : "Browse Playlists in \(selCh.name)"
+                                    )
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.bold))
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(Color.purple.opacity(0.14))
+                                .foregroundStyle(.purple)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         TextField(
                             manualAddType == 1
-                                ? (store.language == .vi ? "Link hoặc ID Playlist YouTube (list=PL...)" : "YouTube Playlist URL / ID")
+                                ? (store.language == .vi ? "Hoặc dán link / ID Playlist (list=PL...)" : "Or paste Playlist URL / ID")
                                 : (store.language == .vi ? "Link / ID Video YouTube (11 ký tự)" : "YouTube Video URL / ID"),
                             text: $manualVideoInput
                         )
@@ -1342,59 +1963,13 @@ private struct ParentVideosManagerView: View {
 
                         TextField(
                             manualAddType == 1
-                                ? (store.language == .vi ? "Tên Playlist (tùy chọn, tự lấy từ YouTube)" : "Playlist name (optional)")
+                                ? (store.language == .vi ? "Tên Playlist (tùy chọn)" : "Playlist name (optional)")
                                 : (store.language == .vi ? "Tiêu đề video (tùy chọn)" : "Title (optional)"),
                             text: $manualVideoTitle
                         )
                         .padding(10)
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                        if manualAddType == 1 {
-                            HStack(spacing: 6) {
-                                Image(systemName: "info.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.purple)
-                                Text(
-                                    store.language == .vi
-                                        ? "Khi thêm Playlist, xem kênh này sẽ chỉ hiển thị các video thuộc Playlist đã thêm."
-                                        : "Adding a Playlist restricts this channel to only show videos from the added Playlist(s)."
-                                )
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        // Show active playlists on currently selected channel for quick management
-                        if let selCh = selectedManualChannel, !selCh.playlists.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(selCh.playlists) { pl in
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "list.bullet.rectangle")
-                                                .font(.system(size: 10, weight: .bold))
-                                            Text("\(pl.title) (\(pl.videoIDs.count))")
-                                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                                .lineLimit(1)
-                                            Button {
-                                                store.removePlaylist(pl.id, from: selCh)
-                                            } label: {
-                                                Image(systemName: "xmark.circle.fill")
-                                                    .font(.system(size: 12))
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(Color.purple.opacity(0.10))
-                                        .foregroundStyle(.purple)
-                                        .clipShape(Capsule())
-                                    }
-                                }
-                            }
-                        }
 
                         HStack {
                             Spacer()
@@ -1430,7 +2005,7 @@ private struct ParentVideosManagerView: View {
                                     }
                                     Text(
                                         manualAddType == 1
-                                            ? (store.language == .vi ? "Tải & Thêm Playlist" : "Fetch & Add Playlist")
+                                            ? (store.language == .vi ? "Tải & Thêm Playlist" : "Fetch & Add")
                                             : (store.language == .vi ? "Thêm Video" : "Add Video")
                                     )
                                 }
@@ -1451,21 +2026,22 @@ private struct ParentVideosManagerView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Video List Cards
-                if filteredVideos.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "film.fill")
-                            .font(.system(size: 34))
-                            .foregroundStyle(.secondary.opacity(0.45))
+                // 5. Paginated Video List Cards (Smooth 60fps on Large Libraries)
+                let allFiltered = filteredVideos
+                if allFiltered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "film.stack")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.secondary.opacity(0.6))
                         Text(store.language == .vi ? "Trống" : "Empty")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 44)
+                    .padding(.vertical, 48)
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(filteredVideos) { vid in
+                        ForEach(allFiltered.prefix(displayLimit)) { vid in
                             HStack(spacing: 10) {
                                 Color(uiColor: .secondarySystemFill)
                                     .frame(width: 92, height: 52)
@@ -1476,22 +2052,21 @@ private struct ParentVideosManagerView: View {
                                             if vid.isShortVideo {
                                                 Image(systemName: "bolt.fill")
                                                     .font(.system(size: 9, weight: .black))
-                                                    .foregroundStyle(.white)
                                                     .padding(4)
                                                     .background(accent)
+                                                    .foregroundStyle(.white)
                                                     .clipShape(Circle())
                                                     .padding(4)
                                             }
                                         },
-                                        alignment: .bottomTrailing
+                                        alignment: .topTrailing
                                     )
-                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(vid.title)
                                         .font(.system(.caption, design: .rounded).weight(.bold))
                                         .lineLimit(2)
-
                                     HStack(spacing: 6) {
                                         Text(vid.channelName)
                                             .font(.caption2)
@@ -1501,22 +2076,18 @@ private struct ParentVideosManagerView: View {
                                         Menu {
                                             ForEach(LearningCategory.contentCategories) { cat in
                                                 Button {
-                                                    store.updateVideoCategory(vid, category: cat)
+                                                    store.setVideoCategory(vid, category: cat)
                                                 } label: {
                                                     Label(cat.title(lang: store.language), systemImage: cat.iconName)
                                                 }
                                             }
                                         } label: {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: vid.primaryCategory.iconName)
-                                                Text(vid.primaryCategory.title(lang: store.language))
-                                            }
-                                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(vid.primaryCategory.accentColor.opacity(0.14))
-                                            .foregroundStyle(vid.primaryCategory.accentColor)
-                                            .clipShape(Capsule())
+                                            Image(systemName: vid.primaryCategory.iconName)
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(vid.primaryCategory.accentColor)
+                                                .padding(4)
+                                                .background(vid.primaryCategory.accentColor.opacity(0.14))
+                                                .clipShape(Circle())
                                         }
                                     }
                                 }
@@ -1529,20 +2100,19 @@ private struct ParentVideosManagerView: View {
                                             store.setVideoStatus(vid, status: .approved)
                                         } label: {
                                             Image(systemName: "checkmark")
-                                                .font(.system(size: 13, weight: .black))
-                                                .foregroundStyle(.green)
+                                                .font(.system(size: 12, weight: .black))
+                                                .foregroundStyle(.white)
                                                 .frame(width: 30, height: 30)
-                                                .background(Color.green.opacity(0.14))
+                                                .background(Color.green)
                                                 .clipShape(Circle())
                                         }
                                         .buttonStyle(.plain)
                                     }
-
                                     if vid.status != .blocked {
                                         Button {
                                             store.setVideoStatus(vid, status: .blocked)
                                         } label: {
-                                            Image(systemName: "hand.raised.slash.fill")
+                                            Image(systemName: "hand.raised.fill")
                                                 .font(.system(size: 12, weight: .bold))
                                                 .foregroundStyle(BrandPalette.red)
                                                 .frame(width: 30, height: 30)
@@ -1555,7 +2125,29 @@ private struct ParentVideosManagerView: View {
                             }
                             .padding(9)
                             .background(Color(uiColor: .systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        }
+
+                        if allFiltered.count > displayLimit {
+                            Button {
+                                withAnimation { displayLimit += 50 }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.down.circle.fill")
+                                    Text(
+                                        store.language == .vi
+                                            ? "Xem thêm (\(allFiltered.count - displayLimit) video còn lại)"
+                                            : "Load More (\(allFiltered.count - displayLimit) remaining)"
+                                    )
+                                }
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color(uiColor: .systemBackground))
+                                .foregroundStyle(accent)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1566,12 +2158,16 @@ private struct ParentVideosManagerView: View {
             if !store.pendingVideos.isEmpty { statusFilter = .pending }
             if manualVideoChannelId.isEmpty { manualVideoChannelId = store.channels.first?.id ?? "" }
         }
+        .sheet(item: $videoTabPickerChannel) { ch in
+            ChannelPlaylistPickerSheet(store: store, initialChannel: ch)
+        }
     }
 
     private func statusPill(_ status: VideoApprovalStatus, label: String) -> some View {
         let active = statusFilter == status
         return Button {
             statusFilter = status
+            displayLimit = 45
         } label: {
             Text(label)
                 .font(.system(.caption, design: .rounded).weight(.bold))
@@ -1605,7 +2201,7 @@ private struct ParentKidsTimeView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                // Visual Child Selector Strip
+                // 1. Visual Child Selector Strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(store.children) { child in
@@ -1656,32 +2252,31 @@ private struct ParentKidsTimeView: View {
                     }
                 }
 
-                // Inline Add Child Card
                 if showAddChild {
                     VStack(spacing: 10) {
+                        TextField(store.language == .vi ? "Tên bé (VD: Bé Bắp)" : "Child nickname", text: $newChildName)
+                            .padding(10)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
                         HStack(spacing: 10) {
                             ForEach(Array(ChildProfile.avatarOptions.enumerated()), id: \.offset) { idx, opt in
                                 Button {
                                     newChildAvatarIdx = idx
                                 } label: {
-                                    Circle()
-                                        .fill(ColorHex.color(from: opt.hex))
-                                        .frame(width: 36, height: 36)
-                                        .overlay(
-                                            Image(systemName: opt.symbol)
-                                                .font(.system(size: 16, weight: .bold))
-                                                .foregroundStyle(.white)
-                                        )
-                                        .overlay(Circle().stroke(newChildAvatarIdx == idx ? Color.primary : Color.clear, lineWidth: 2))
+                                    ZStack {
+                                        Circle()
+                                            .fill(ColorHex.color(from: opt.hex))
+                                            .frame(width: 36, height: 36)
+                                        Image(systemName: opt.symbol)
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .overlay(Circle().stroke(newChildAvatarIdx == idx ? Color.primary : Color.clear, lineWidth: 2.2))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-
-                        TextField(store.language == .vi ? "Biệt danh của bé..." : "Child nickname...", text: $newChildName)
-                            .padding(10)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         HStack(spacing: 8) {
                             ForEach(["3-5", "6-8", "9-12"], id: \.self) { band in
@@ -1690,33 +2285,29 @@ private struct ParentKidsTimeView: View {
                                 } label: {
                                     Text(band)
                                         .font(.caption.weight(.bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 7)
-                                        .background(newChildAge == band ? accent : Color(uiColor: .secondarySystemFill))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(newChildAge == band ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                         .foregroundStyle(newChildAge == band ? .white : .primary)
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
 
+                            Spacer()
+
                             Button {
                                 let opt = ChildProfile.avatarOptions[newChildAvatarIdx % ChildProfile.avatarOptions.count]
-                                store.addChildProfile(
-                                    nickname: newChildName,
-                                    avatarSymbol: opt.symbol,
-                                    avatarHex: opt.hex,
-                                    ageBand: newChildAge,
-                                    dailyLimitMinutes: 45
-                                )
+                                store.addChildProfile(nickname: newChildName, ageBand: newChildAge, avatarSymbol: opt.symbol, avatarHex: opt.hex)
                                 newChildName = ""
                                 showAddChild = false
                             } label: {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 14, weight: .black))
                                     .foregroundStyle(.white)
-                                    .frame(width: 36, height: 32)
+                                    .frame(width: 34, height: 34)
                                     .background(accent)
-                                    .clipShape(Capsule())
+                                    .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .disabled(newChildName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -1724,47 +2315,39 @@ private struct ParentKidsTimeView: View {
                     }
                     .padding(12)
                     .background(Color(uiColor: .systemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
 
-                // Visual 3-Stat Card + Progress Bar
-                VStack(spacing: 12) {
+                // 2. Screen Time Stats & Limit Controls
+                VStack(spacing: 14) {
                     HStack(spacing: 10) {
                         visualStatTile(icon: "clock.fill", value: "\(store.activeChild.watchedSecondsToday / 60)p", label: store.language == .vi ? "Đã xem" : "Used", color: accent)
                         visualStatTile(icon: "hourglass", value: "\(store.remainingSecondsToday / 60)p", label: store.language == .vi ? "Còn lại" : "Left", color: BrandPalette.blue)
-                        visualStatTile(icon: "play.rectangle.fill", value: "\(store.approvedVideosForActiveChild.count)", label: "Video", color: .green)
+                        visualStatTile(icon: "calendar", value: "\(store.activeChild.dailyLimitMinutes)p", label: store.language == .vi ? "Giới hạn" : "Limit", color: .green)
                     }
 
-                    // Visual Screen Time Progress Bar
                     GeometryReader { proxy in
                         ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color(uiColor: .secondarySystemFill))
+                            Capsule().fill(Color(uiColor: .secondarySystemFill))
                             Capsule()
                                 .fill(usedRatio > 0.85 ? BrandPalette.red : accent)
                                 .frame(width: max(8, proxy.size.width * CGFloat(usedRatio)))
                         }
                     }
                     .frame(height: 10)
-                }
-                .padding(12)
-                .background(Color(uiColor: .systemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Visual Time Controls Card
-                VStack(spacing: 12) {
                     HStack(spacing: 8) {
                         ForEach([15, 30, 45, 60, 90], id: \.self) { mins in
                             let selected = store.activeChild.dailyLimitMinutes == mins
                             Button {
-                                var u = store.activeChild
-                                u.dailyLimitMinutes = mins
-                                store.updateChild(u)
+                                var updated = store.activeChild
+                                updated.dailyLimitMinutes = mins
+                                store.updateChildProfile(updated)
                             } label: {
                                 Text("\(mins)p")
                                     .font(.system(.caption, design: .rounded).weight(.bold))
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
+                                    .padding(.vertical, 8)
                                     .background(selected ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(selected ? .white : .primary)
                                     .clipShape(Capsule())
@@ -1775,7 +2358,7 @@ private struct ParentKidsTimeView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            store.grantExtraMinutes(15, for: store.activeChild.id)
+                            store.grantExtraMinutes(15)
                         } label: {
                             Label("+15p", systemImage: "plus.circle.fill")
                                 .font(.caption.weight(.bold))
@@ -1788,27 +2371,27 @@ private struct ParentKidsTimeView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            store.resetTodayWatchTime(for: store.activeChild.id)
+                            store.resetTodayWatchedTime()
                         } label: {
                             Label(store.language == .vi ? "Đặt lại" : "Reset", systemImage: "arrow.counterclockwise")
                                 .font(.caption.weight(.bold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                                .foregroundStyle(.primary)
+                                .background(BrandPalette.blue.opacity(0.14))
+                                .foregroundStyle(BrandPalette.blue)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
 
                         if store.children.count > 1 {
                             Button {
-                                store.deleteChild(store.activeChild)
+                                store.deleteChildProfile(store.activeChild)
                             } label: {
                                 Image(systemName: "trash.fill")
                                     .font(.caption.weight(.bold))
-                                    .foregroundStyle(BrandPalette.red)
                                     .frame(width: 38, height: 34)
-                                    .background(BrandPalette.red.opacity(0.12))
+                                    .background(BrandPalette.red.opacity(0.14))
+                                    .foregroundStyle(BrandPalette.red)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -1819,65 +2402,81 @@ private struct ParentKidsTimeView: View {
 
                     Toggle(isOn: Binding(
                         get: { store.activeChild.isPaused },
-                        set: { val in
-                            var u = store.activeChild
-                            u.isPaused = val
-                            store.updateChild(u)
-                        }
+                        set: { store.togglePauseActiveChild($0) }
                     )) {
-                        Label(store.language == .vi ? "Tạm dừng ngay" : "Pause Now", systemImage: "pause.circle.fill")
-                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        Label(store.language == .vi ? "Tạm dừng ứng dụng" : "Pause App", systemImage: "pause.circle.fill")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
                     }
                     .tint(BrandPalette.red)
 
                     Toggle(isOn: Binding(
                         get: { store.activeChild.enforceTimeWindow },
                         set: { val in
-                            var u = store.activeChild
-                            u.enforceTimeWindow = val
-                            store.updateChild(u)
+                            var updated = store.activeChild
+                            updated.enforceTimeWindow = val
+                            store.updateChildProfile(updated)
                         }
                     )) {
-                        Label("\(store.activeChild.allowedStartHour):00 – \(store.activeChild.allowedEndHour):00", systemImage: "clock.fill")
-                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        Label(
+                            "\(store.language == .vi ? "Khung giờ" : "Hours") (\(store.activeChild.allowedStartHour):00 – \(store.activeChild.allowedEndHour):00)",
+                            systemImage: "moon.zzz.fill"
+                        )
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
                     }
                     .tint(accent)
+
+                    // Interactive Start / End Hour Steppers when Time Window is enabled
+                    if store.activeChild.enforceTimeWindow {
+                        HStack(spacing: 10) {
+                            hourStepperTile(
+                                title: store.language == .vi ? "Bắt đầu" : "Start",
+                                hour: store.activeChild.allowedStartHour,
+                                canDec: store.activeChild.allowedStartHour > 5,
+                                canInc: store.activeChild.allowedStartHour < store.activeChild.allowedEndHour - 1
+                            ) { delta in
+                                var updated = store.activeChild
+                                updated.allowedStartHour = max(5, min(updated.allowedEndHour - 1, updated.allowedStartHour + delta))
+                                store.updateChildProfile(updated)
+                            }
+
+                            hourStepperTile(
+                                title: store.language == .vi ? "Kết thúc" : "End",
+                                hour: store.activeChild.allowedEndHour,
+                                canDec: store.activeChild.allowedEndHour > store.activeChild.allowedStartHour + 1,
+                                canInc: store.activeChild.allowedEndHour < 23
+                            ) { delta in
+                                var updated = store.activeChild
+                                updated.allowedEndHour = max(updated.allowedStartHour + 1, min(23, updated.allowedEndHour + delta))
+                                store.updateChildProfile(updated)
+                            }
+                        }
+                    }
                 }
-                .padding(12)
+                .padding(14)
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Top Topics Visual Chips
+                // 3. Visual Top Watched Categories
                 if !store.categoryWatchStats.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chart.bar.fill")
-                                .font(.caption)
-                                .foregroundStyle(accent)
-                            Text(store.language == .vi ? "Quan tâm nhiều" : "Top Topics")
-                                .font(.system(.caption, design: .rounded).weight(.bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 8) {
-                            ForEach(store.categoryWatchStats.prefix(3), id: \.category) { item in
-                                HStack(spacing: 5) {
-                                    Image(systemName: item.category.iconName)
-                                        .foregroundStyle(item.category.accentColor)
-                                    Text("\(item.minutes)p")
-                                        .font(.system(.caption, design: .rounded).weight(.bold))
-                                }
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(item.category.accentColor.opacity(0.12))
-                                .clipShape(Capsule())
+                    HStack(spacing: 8) {
+                        ForEach(store.categoryWatchStats.prefix(3), id: \.category) { item in
+                            VStack(spacing: 5) {
+                                Image(systemName: item.category.iconName)
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(item.category.accentColor)
+                                Text("\(item.minutes)p")
+                                    .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                                Text(item.category.title(lang: store.language))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Spacer()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(uiColor: .systemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                     }
-                    .padding(12)
-                    .background(Color(uiColor: .systemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
             .padding(14)
@@ -1887,22 +2486,67 @@ private struct ParentKidsTimeView: View {
     private func visualStatTile(icon: String, value: String, label: String, color: Color) -> some View {
         VStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .bold))
+                .font(.caption.weight(.bold))
                 .foregroundStyle(color)
             Text(value)
-                .font(.system(.title3, design: .rounded).weight(.heavy))
+                .font(.system(.title3, design: .rounded).weight(.black))
             Text(label)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
-        .background(color.opacity(0.09))
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func hourStepperTile(
+        title: String,
+        hour: Int,
+        canDec: Bool,
+        canInc: Bool,
+        onStep: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("\(hour):00")
+                    .font(.system(.subheadline, design: .rounded).weight(.heavy))
+            }
+            Spacer()
+            Button { onStep(-1) } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 26, height: 26)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDec)
+            .opacity(canDec ? 1 : 0.35)
+
+            Button { onStep(1) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 26, height: 26)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canInc)
+            .opacity(canInc ? 1 : 0.35)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
-// MARK: - Tab 4: Visual Festive Themes Gallery & Compact Settings
+// MARK: - Tab 4: Scientifically Organized Settings, 7 Themes (w/ Superhero) & Multi-Device Sync
 
 private struct ParentThemesAndSettingsView: View {
     @ObservedObject var store: KidsTubeStore
@@ -1967,20 +2611,117 @@ private struct ParentThemesAndSettingsView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                // Card 1: Automatic Multi-Device Sync & Live Sync Status
+                // Card 1: Themes & Appearance (7 Themes Including Superhero + Frame Decorations)
                 VStack(alignment: .leading, spacing: 12) {
-                    // Header + Live Status Badge + Master Toggle
+                    HStack {
+                        Label(store.language == .vi ? "Chủ đề & Khung video (7)" : "Themes & Video Frames", systemImage: "paintpalette.fill")
+                            .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { store.themeEffectsEnabled },
+                            set: { v in
+                                store.themeEffectsEnabled = v
+                                store.saveToDisk()
+                            }
+                        ))
+                        .labelsHidden()
+                        .tint(accent)
+                    }
+
+                    LazyVGrid(columns: themeColumns, spacing: 10) {
+                        ForEach(FestiveTheme.allCases) { theme in
+                            let selected = store.festiveTheme == theme
+                            Button {
+                                HapticFeedback.selectionChanged()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                    store.setFestiveTheme(theme)
+                                }
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    VStack(spacing: 7) {
+                                        KidsTubeBrandMark(compact: true, theme: theme)
+                                        Text(theme.title(lang: store.language))
+                                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(
+                                        LinearGradient(
+                                            colors: theme.previewGradientColors,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                            .stroke(selected ? Color.primary : Color.clear, lineWidth: 2.2)
+                                    )
+
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.white)
+                                            .padding(5)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(AppThemeMode.allCases, id: \.self) { mode in
+                            let active = store.themeMode == mode
+                            Button {
+                                store.themeMode = mode
+                                store.saveToDisk()
+                            } label: {
+                                Image(systemName: mode.iconName)
+                                    .font(.system(size: 14, weight: .bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
+                                    .foregroundStyle(active ? .white : .primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            store.language = (store.language == .vi) ? .en : .vi
+                            store.saveToDisk()
+                        } label: {
+                            Text(store.language == .vi ? "VI" : "EN")
+                                .font(.system(.caption, design: .rounded).weight(.black))
+                                .frame(width: 48)
+                                .padding(.vertical, 8)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                .foregroundStyle(.primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(12)
+                .background(Color(uiColor: .systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                // Card 2: Automatic Multi-Device Family Sync & Live Status
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(statusBadgeInfo.color.opacity(0.15))
-                                .frame(width: 42, height: 42)
+                                .frame(width: 40, height: 40)
                             if store.syncHealthState.isSyncing {
                                 ProgressView()
                                     .tint(statusBadgeInfo.color)
                             } else {
                                 Image(systemName: statusBadgeInfo.icon)
-                                    .font(.system(size: 19, weight: .bold))
+                                    .font(.system(size: 18, weight: .bold))
                                     .foregroundStyle(statusBadgeInfo.color)
                             }
                         }
@@ -2017,7 +2758,6 @@ private struct ParentThemesAndSettingsView: View {
                         .tint(accent)
                     }
 
-                    // 3-Column Live Status Telemetry Strip
                     HStack(spacing: 8) {
                         syncMiniStat(
                             icon: "wifi",
@@ -2043,7 +2783,6 @@ private struct ParentThemesAndSettingsView: View {
                         )
                     }
 
-                    // Connected Peer Names / Last Remote Device Info
                     if !store.syncConnectedWiFiPeers.isEmpty {
                         HStack(spacing: 6) {
                             Image(systemName: "wifi")
@@ -2069,7 +2808,6 @@ private struct ParentThemesAndSettingsView: View {
                     if store.syncConfig.autoSyncEnabled {
                         Divider()
 
-                        // Family Sync Key + Device Name Row
                         VStack(spacing: 8) {
                             HStack(spacing: 8) {
                                 Image(systemName: "key.fill")
@@ -2111,7 +2849,6 @@ private struct ParentThemesAndSettingsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
-                        // 3 Quick Sync Actions: Sync Now | Invite Device | Pair Code
                         HStack(spacing: 8) {
                             Button {
                                 HapticFeedback.selectionChanged()
@@ -2195,7 +2932,6 @@ private struct ParentThemesAndSettingsView: View {
                             }
                         }
 
-                        // Expandable Cloud Sync Setup (4G / 5G / Different Wi-Fi)
                         Button {
                             withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
                                 showCloudConfig.toggle()
@@ -2299,7 +3035,6 @@ private struct ParentThemesAndSettingsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
 
-                        // Expandable Live Sync Activity Log
                         if !store.syncRecentLogs.isEmpty {
                             Button {
                                 withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
@@ -2347,105 +3082,7 @@ private struct ParentThemesAndSettingsView: View {
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Card 2: Festive Theme Gallery
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label(store.language == .vi ? "Chủ đề lễ hội" : "Festive Themes", systemImage: "paintpalette.fill")
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { store.themeEffectsEnabled },
-                            set: { v in
-                                store.themeEffectsEnabled = v
-                                store.saveToDisk()
-                            }
-                        ))
-                        .labelsHidden()
-                        .tint(accent)
-                    }
-
-                    LazyVGrid(columns: themeColumns, spacing: 10) {
-                        ForEach(FestiveTheme.allCases) { theme in
-                            let selected = store.festiveTheme == theme
-                            Button {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                    store.setFestiveTheme(theme)
-                                }
-                            } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    VStack(spacing: 7) {
-                                        KidsTubeBrandMark(compact: true, theme: theme)
-                                        Text(theme.title(lang: store.language))
-                                            .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
-                                    .background(
-                                        LinearGradient(
-                                            colors: theme.previewGradientColors,
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .stroke(selected ? Color.primary : Color.clear, lineWidth: 2.2)
-                                    )
-
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.white)
-                                            .padding(5)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // Light / Dark / Auto + Language Row
-                    HStack(spacing: 8) {
-                        ForEach(AppThemeMode.allCases, id: \.self) { mode in
-                            let active = store.themeMode == mode
-                            Button {
-                                store.themeMode = mode
-                                store.saveToDisk()
-                            } label: {
-                                Image(systemName: mode.iconName)
-                                    .font(.system(size: 14, weight: .bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                    .foregroundStyle(active ? .white : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Button {
-                            store.language = (store.language == .vi) ? .en : .vi
-                            store.saveToDisk()
-                        } label: {
-                            Text(store.language == .vi ? "VI" : "EN")
-                                .font(.system(.caption, design: .rounded).weight(.black))
-                                .frame(width: 48)
-                                .padding(.vertical, 8)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                                .foregroundStyle(.primary)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(12)
-                .background(Color(uiColor: .systemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-                // Card 3: Smart Automation (Auto-Refresh, Auto-Categorize & Shorts)
+                // Card 3: Smart Content Automation
                 VStack(spacing: 12) {
                     Toggle(isOn: Binding(
                         get: { store.autoRefreshEnabled },

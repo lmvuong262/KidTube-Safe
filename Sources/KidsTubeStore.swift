@@ -31,6 +31,7 @@ final class KidsTubeStore: ObservableObject {
     @Published var selectedTab: KidsTab = .home
     @Published var selectedCategory: LearningCategory = .all
     @Published var selectedChannelId: String? = nil
+    @Published var selectedPlaylistId: String? = nil
     @Published var searchQuery: String = ""
 
     // Active Playback & Live Timer State
@@ -502,6 +503,11 @@ final class KidsTubeStore: ObservableObject {
         return approvedVideosForActiveChild.filter { vid in
             if let selCh = selectedCh {
                 if !videoMatchesChannelForKids(vid, channel: selCh) { return false }
+                if let selPlId = selectedPlaylistId,
+                   let pl = selCh.playlists.first(where: { $0.id == selPlId }) {
+                    let inPl = pl.videoIDs.contains(vid.id) || vid.playlistId == selPlId
+                    if !inPl { return false }
+                }
             }
             if selectedCategory != .all, !vid.categories.contains(selectedCategory) { return false }
             if !q.isEmpty {
@@ -766,39 +772,42 @@ final class KidsTubeStore: ObservableObject {
 
     func evaluateScreenTimeLock() {
         let child = activeChild
+        var nextLocked = false
+        var nextReason = ""
+
         if child.isPaused {
-            isTimeLimitLocked = true
-            timeLockReason = language == .vi
+            nextLocked = true
+            nextReason = language == .vi
                 ? "Phụ huynh đang tạm dừng ứng dụng cho \(child.nickname)."
                 : "App is currently paused by parent for \(child.nickname)."
-            activeVideo = nil
-            return
-        }
-
-        if child.enforceTimeWindow {
+        } else if child.enforceTimeWindow {
             let hour = Calendar.current.component(.hour, from: Date())
             if hour < child.allowedStartHour || hour >= child.allowedEndHour {
-                isTimeLimitLocked = true
-                timeLockReason = language == .vi
+                nextLocked = true
+                nextReason = language == .vi
                     ? "Khung giờ xem của \(child.nickname) là \(child.allowedStartHour):00 – \(child.allowedEndHour):00."
                     : "Allowed viewing hours: \(child.allowedStartHour):00 – \(child.allowedEndHour):00."
-                activeVideo = nil
-                return
+            }
+        } else {
+            let limitSec = max(5, child.dailyLimitMinutes) * 60
+            if child.watchedSecondsToday >= limitSec {
+                nextLocked = true
+                nextReason = language == .vi
+                    ? "Đã đến giờ nghỉ ngơi rồi! Bé hãy đứng dậy vận động và thư giãn nhé!"
+                    : "Time for a break! Let's stretch, move around, and rest your eyes."
             }
         }
 
-        let limitSec = max(5, child.dailyLimitMinutes) * 60
-        if child.watchedSecondsToday >= limitSec {
-            isTimeLimitLocked = true
-            timeLockReason = language == .vi
-                ? "Đã đến giờ nghỉ ngơi rồi! Bé hãy đứng dậy vận động và thư giãn nhé!"
-                : "Time for a break! Let's stretch, move around, and rest your eyes."
-            activeVideo = nil
-            return
+        // Only mutate @Published properties when values actually change (prevents 5-second idle SwiftUI redraws!)
+        if isTimeLimitLocked != nextLocked {
+            isTimeLimitLocked = nextLocked
         }
-
-        isTimeLimitLocked = false
-        timeLockReason = ""
+        if timeLockReason != nextReason {
+            timeLockReason = nextReason
+        }
+        if nextLocked && activeVideo != nil {
+            activeVideo = nil
+        }
     }
 
     func refreshDailyCountersIfNeeded() {
@@ -1258,6 +1267,162 @@ final class KidsTubeStore: ObservableObject {
             showToast(error.localizedDescription, isError: true)
             return false
         }
+    }
+
+    @discardableResult
+    func addMultiplePlaylists(_ summaries: [YouTubeChannelPlaylistSummary], to channelId: String) async -> Int {
+        guard !summaries.isEmpty else { return 0 }
+        guard let targetChannel = channels.first(where: { $0.id == channelId }) else {
+            showToast(language == .vi ? "Không tìm thấy kênh." : "Channel not found.", isError: true)
+            return 0
+        }
+
+        beginSyncOp()
+        defer { endSyncOp() }
+
+        let shouldAutoCategorize = autoCategorizeEnabled
+        var fetchedEntries: [(YouTubeChannelPlaylistSummary, FetchedYouTubePlaylist)] = []
+
+        await withTaskGroup(of: (YouTubeChannelPlaylistSummary, FetchedYouTubePlaylist)?.self) { group in
+            for summary in summaries {
+                group.addTask {
+                    guard let fetched = try? await YouTubeSyncService.fetchPlaylistVideos(
+                        playlistId: summary.id,
+                        for: targetChannel,
+                        autoCategorize: shouldAutoCategorize,
+                        limit: 150
+                    ), !fetched.videos.isEmpty else {
+                        return nil
+                    }
+                    return (summary, fetched)
+                }
+            }
+            for await item in group {
+                if let item = item {
+                    fetchedEntries.append(item)
+                }
+            }
+        }
+
+        guard !fetchedEntries.isEmpty else {
+            showToast(
+                language == .vi
+                    ? "Không tải được video từ các Playlist đã chọn."
+                    : "Could not fetch videos from selected playlists.",
+                isError: true
+            )
+            return 0
+        }
+
+        guard let freshIdx = channels.firstIndex(where: { $0.id == channelId }) else {
+            return 0
+        }
+
+        var list = channels[freshIdx].approvedPlaylists ?? []
+        var allFetchedVideos: [ManagedVideo] = []
+
+        for (summary, fetched) in fetchedEntries {
+            var seenIDs = Set<String>()
+            let uniqueVideoIDs = fetched.videos.map { $0.id }.filter { seenIDs.insert($0).inserted }
+            let finalTitle = summary.title.isEmpty ? fetched.title : summary.title
+
+            let managed = ManagedPlaylist(
+                id: summary.id,
+                title: finalTitle,
+                urlString: "https://www.youtube.com/playlist?list=\(summary.id)",
+                videoIDs: uniqueVideoIDs,
+                lastSyncedAt: Date()
+            )
+            if let existingIdx = list.firstIndex(where: { $0.id == summary.id }) {
+                list[existingIdx] = managed
+            } else {
+                list.insert(managed, at: 0)
+            }
+            allFetchedVideos.append(contentsOf: fetched.videos)
+        }
+
+        channels[freshIdx].approvedPlaylists = list
+        channels[freshIdx].restrictToPlaylists = true
+        channels[freshIdx].lastSyncedAt = Date()
+
+        _ = mergeVideos(allFetchedVideos, forcePlaylistApproval: true)
+        lastGlobalSyncAt = Date()
+        sanitizeState()
+
+        if let playing = activeVideo, playing.channelId == targetChannel.id {
+            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            if !stillAllowed { activeVideo = nil }
+        }
+
+        saveToDisk()
+        let addedCount = fetchedEntries.count
+        let visibleTotal = visibleVideoCount(for: channels[freshIdx])
+        showToast(
+            language == .vi
+                ? "Đã thêm \(addedCount) Playlist (\(visibleTotal) video) — \(targetChannel.name) chỉ xem video trong Playlist."
+                : "Added \(addedCount) playlist(s) (\(visibleTotal) videos) to \(targetChannel.name).",
+            isError: false
+        )
+        return addedCount
+    }
+
+    /// Applies a full check/uncheck selection from the In-Channel Playlist Browser in one atomic update.
+    @discardableResult
+    func applyPlaylistSelection(
+        addSummaries: [YouTubeChannelPlaylistSummary],
+        removeIDs: Set<String>,
+        for channelId: String
+    ) async -> Bool {
+        guard channels.contains(where: { $0.id == channelId }) else { return false }
+
+        // 1. Remove any unchecked playlists first
+        if !removeIDs.isEmpty, let idx = channels.firstIndex(where: { $0.id == channelId }) {
+            var current = channels[idx].approvedPlaylists ?? []
+            current.removeAll { removeIDs.contains($0.id) }
+            channels[idx].approvedPlaylists = current.isEmpty ? nil : current
+            for vIdx in videos.indices where videos[vIdx].channelId == channelId {
+                if let pid = videos[vIdx].playlistId, removeIDs.contains(pid) {
+                    videos[vIdx].playlistId = nil
+                }
+            }
+            if current.isEmpty && addSummaries.isEmpty {
+                channels[idx].restrictToPlaylists = false
+                channels[idx].moderationMode = .modeAAuto
+            }
+        }
+
+        // 2. Fetch & add newly checked playlists
+        if !addSummaries.isEmpty {
+            let added = await addMultiplePlaylists(addSummaries, to: channelId)
+            return added > 0 || !removeIDs.isEmpty
+        }
+
+        // 3. Only removals occurred
+        if let idx = channels.firstIndex(where: { $0.id == channelId }) {
+            let ch = channels[idx]
+            if let playing = activeVideo, playing.channelId == ch.id {
+                let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+                if !stillAllowed { activeVideo = nil }
+            }
+            saveToDisk()
+            if ch.playlists.isEmpty {
+                syncSingleChannel(ch)
+                showToast(
+                    language == .vi
+                        ? "Đã cập nhật — \(ch.name) hiển thị tất cả video."
+                        : "Updated — \(ch.name) now shows all videos.",
+                    isError: false
+                )
+            } else {
+                showToast(
+                    language == .vi
+                        ? "Đã lưu thay đổi Playlist cho \(ch.name)."
+                        : "Saved playlist changes for \(ch.name).",
+                    isError: false
+                )
+            }
+        }
+        return true
     }
 
     func removePlaylist(_ playlistId: String, from channel: ManagedChannel) {

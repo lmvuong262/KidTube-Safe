@@ -604,10 +604,11 @@ struct KidsPlayerOverlay: View {
                 // 3. Landscape Fullscreen Floating Controls + Swipe-Up/Down Related Videos Drawer
                 if isLandscape {
                     landscapeFullscreenOverlay
+                        .frame(width: safeW, height: safeH)
                         .zIndex(5)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: safeW, height: safeH, alignment: .top)
             .onAppear {
                 beginLoadingState()
             }
@@ -867,35 +868,6 @@ struct KidsPlayerOverlay: View {
                 .padding(.top, 8)
 
                 Spacer()
-
-                if !showUpNextDrawer && !relatedVideos.isEmpty {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .black))
-                        Image(systemName: "rectangle.stack.fill")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.45))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                    .clipShape(Capsule())
-                    .padding(.bottom, 6)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        openLandscapeDrawer()
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 10)
-                            .onEnded { value in
-                                if value.translation.height < -18 {
-                                    openLandscapeDrawer()
-                                }
-                            }
-                    )
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
             }
 
             if showUpNextDrawer && !relatedVideos.isEmpty {
@@ -989,8 +961,8 @@ struct KidsPlayerOverlay: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
                 )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
                 .offset(y: max(0, drawerDragOffset))
                 .gesture(
                     DragGesture(minimumDistance: 10)
