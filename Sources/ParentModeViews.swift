@@ -2076,7 +2076,7 @@ private struct ParentVideosManagerView: View {
                                         Menu {
                                             ForEach(LearningCategory.contentCategories) { cat in
                                                 Button {
-                                                    store.setVideoCategory(vid, category: cat)
+                                                    store.updateVideoCategory(vid, category: cat)
                                                 } label: {
                                                     Label(cat.title(lang: store.language), systemImage: cat.iconName)
                                                 }
@@ -2298,7 +2298,7 @@ private struct ParentKidsTimeView: View {
 
                             Button {
                                 let opt = ChildProfile.avatarOptions[newChildAvatarIdx % ChildProfile.avatarOptions.count]
-                                store.addChildProfile(nickname: newChildName, ageBand: newChildAge, avatarSymbol: opt.symbol, avatarHex: opt.hex)
+                                store.addChildProfile(nickname: newChildName, avatarSymbol: opt.symbol, avatarHex: opt.hex, ageBand: newChildAge, dailyLimitMinutes: 45)
                                 newChildName = ""
                                 showAddChild = false
                             } label: {
@@ -2342,7 +2342,7 @@ private struct ParentKidsTimeView: View {
                             Button {
                                 var updated = store.activeChild
                                 updated.dailyLimitMinutes = mins
-                                store.updateChildProfile(updated)
+                                store.updateChild(updated)
                             } label: {
                                 Text("\(mins)p")
                                     .font(.system(.caption, design: .rounded).weight(.bold))
@@ -2358,7 +2358,7 @@ private struct ParentKidsTimeView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            store.grantExtraMinutes(15)
+                            store.grantExtraMinutes(15, for: store.activeChild.id)
                         } label: {
                             Label("+15p", systemImage: "plus.circle.fill")
                                 .font(.caption.weight(.bold))
@@ -2371,7 +2371,7 @@ private struct ParentKidsTimeView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            store.resetTodayWatchedTime()
+                            store.resetTodayWatchTime(for: store.activeChild.id)
                         } label: {
                             Label(store.language == .vi ? "Đặt lại" : "Reset", systemImage: "arrow.counterclockwise")
                                 .font(.caption.weight(.bold))
@@ -2385,7 +2385,7 @@ private struct ParentKidsTimeView: View {
 
                         if store.children.count > 1 {
                             Button {
-                                store.deleteChildProfile(store.activeChild)
+                                store.deleteChild(store.activeChild)
                             } label: {
                                 Image(systemName: "trash.fill")
                                     .font(.caption.weight(.bold))
@@ -2402,7 +2402,11 @@ private struct ParentKidsTimeView: View {
 
                     Toggle(isOn: Binding(
                         get: { store.activeChild.isPaused },
-                        set: { store.togglePauseActiveChild($0) }
+                        set: { val in
+                            var updated = store.activeChild
+                            updated.isPaused = val
+                            store.updateChild(updated)
+                        }
                     )) {
                         Label(store.language == .vi ? "Tạm dừng ứng dụng" : "Pause App", systemImage: "pause.circle.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.bold))
@@ -2414,7 +2418,7 @@ private struct ParentKidsTimeView: View {
                         set: { val in
                             var updated = store.activeChild
                             updated.enforceTimeWindow = val
-                            store.updateChildProfile(updated)
+                            store.updateChild(updated)
                         }
                     )) {
                         Label(
@@ -2436,7 +2440,7 @@ private struct ParentKidsTimeView: View {
                             ) { delta in
                                 var updated = store.activeChild
                                 updated.allowedStartHour = max(5, min(updated.allowedEndHour - 1, updated.allowedStartHour + delta))
-                                store.updateChildProfile(updated)
+                                store.updateChild(updated)
                             }
 
                             hourStepperTile(
@@ -2447,7 +2451,7 @@ private struct ParentKidsTimeView: View {
                             ) { delta in
                                 var updated = store.activeChild
                                 updated.allowedEndHour = max(updated.allowedStartHour + 1, min(23, updated.allowedEndHour + delta))
-                                store.updateChildProfile(updated)
+                                store.updateChild(updated)
                             }
                         }
                     }

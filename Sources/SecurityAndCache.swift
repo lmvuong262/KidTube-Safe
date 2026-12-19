@@ -335,9 +335,9 @@ final class DownsampledImageCache: @unchecked Sendable {
         return min(max(120, requested), cap)
     }
 
-    private func cacheKey(for url: URL, maxPixelSize: CGFloat) -> NSString {
+    private func cacheKeyString(for url: URL, maxPixelSize: CGFloat) -> String {
         let bucket = Int(effectiveMaxPixels(maxPixelSize))
-        return "\(url.absoluteString)#\(bucket)" as NSString
+        return "\(url.absoluteString)#\(bucket)"
     }
 
     private func isMarkedFailed(_ url: URL) -> Bool {
@@ -358,11 +358,11 @@ final class DownsampledImageCache: @unchecked Sendable {
 
     func cachedImage(for candidates: [URL], maxPixelSize: CGFloat = 1080) -> UIImage? {
         guard let primary = candidates.first else { return nil }
-        return cache.object(forKey: cacheKey(for: primary, maxPixelSize: maxPixelSize))
+        return cache.object(forKey: cacheKeyString(for: primary, maxPixelSize: maxPixelSize) as NSString)
     }
 
     func cachedImage(for url: URL, maxPixelSize: CGFloat = 1080) -> UIImage? {
-        cache.object(forKey: cacheKey(for: url, maxPixelSize: maxPixelSize))
+        cache.object(forKey: cacheKeyString(for: url, maxPixelSize: maxPixelSize) as NSString)
     }
 
     func loadImage(from url: URL, maxPixelSize: CGFloat = 1080) async -> UIImage? {
@@ -372,14 +372,14 @@ final class DownsampledImageCache: @unchecked Sendable {
     func loadBestImage(from candidates: [URL], maxPixelSize: CGFloat = 1080) async -> UIImage? {
         guard let primary = candidates.first else { return nil }
         let targetPixels = effectiveMaxPixels(maxPixelSize)
-        let key = cacheKey(for: primary, maxPixelSize: targetPixels)
-        if let existing = cache.object(forKey: key) {
+        let keyStr = cacheKeyString(for: primary, maxPixelSize: targetPixels)
+        if let existing = cache.object(forKey: keyStr as NSString) {
             return existing
         }
 
-        return await coalescer.run(for: key as String) { [weak self] in
+        return await coalescer.run(for: keyStr) { [weak self] in
             guard let self = self else { return nil }
-            if let cached = self.cache.object(forKey: key) {
+            if let cached = self.cache.object(forKey: keyStr as NSString) {
                 return cached
             }
 
@@ -412,7 +412,7 @@ final class DownsampledImageCache: @unchecked Sendable {
                         continue
                     }
                     let cost = Int(image.size.width * image.size.height * 4)
-                    self.cache.setObject(image, forKey: key, cost: cost)
+                    self.cache.setObject(image, forKey: keyStr as NSString, cost: cost)
                     return image
                 } catch {
                     continue
