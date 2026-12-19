@@ -86,6 +86,14 @@ struct KidsTubeRootView: View {
             let sidebarWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 212 : 0
 
             ZStack {
+                // Off-screen 320x180 Warmup Anchor: Pre-warms YouTube IFrame runtime cleanly for instant playback!
+                PersistentPlayerWarmupAnchor(seedVideoId: store.approvedVideosForActiveChild.first?.id)
+                    .frame(width: 320, height: 180)
+                    .offset(x: -5000, y: -5000)
+                    .opacity(0.001)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
                 // Layer 1: Themed Ambient Gradient Backdrop
                 store.festiveTheme.backgroundGradient(for: colorScheme)
                     .ignoresSafeArea()

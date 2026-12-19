@@ -2581,6 +2581,18 @@ private struct ParentThemesAndSettingsView: View {
 
     private var accent: Color { store.festiveTheme.accentColor }
 
+    private var appMarketingVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.5.2"
+    }
+
+    private var appBuildVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "22"
+    }
+
+    private var fullVersionLabel: String {
+        "v\(appMarketingVersion) (Build \(appBuildVersion))"
+    }
+
     private var isCloudActiveNow: Bool {
         store.syncConfig.autoSyncEnabled && store.syncConfig.isCloudConfigured
     }
@@ -2621,6 +2633,13 @@ private struct ParentThemesAndSettingsView: View {
                         Label(store.language == .vi ? "Chủ đề & Khung video (8)" : "Themes & Video Frames (8)", systemImage: "paintpalette.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.heavy))
                         Spacer()
+                        Text("v\(appMarketingVersion)")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(accent.opacity(0.14))
+                            .clipShape(Capsule())
                     }
 
                     LazyVGrid(columns: themeColumns, spacing: 10) {
@@ -3284,6 +3303,83 @@ private struct ParentThemesAndSettingsView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                }
+                .padding(12)
+                .background(Color(uiColor: .systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                // Card 4: App Version & Build Info (Live Bundle Metadata)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 11) {
+                        Image("BapBoAvatar")
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(accent.opacity(0.35), lineWidth: 1.2)
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bắp Bơ TV")
+                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                            Text(store.language == .vi ? "Phiên bản \(fullVersionLabel)" : "Version \(fullVersionLabel)")
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                .foregroundStyle(accent)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            let info = "Bắp Bơ TV \(fullVersionLabel) • \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
+                            UIPasteboard.general.string = info
+                            HapticFeedback.selectionChanged()
+                            store.showToast(store.language == .vi ? "Đã chép thông tin phiên bản." : "Version info copied.", isError: false)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Divider().opacity(0.5)
+
+                    HStack(spacing: 8) {
+                        syncMiniStat(
+                            icon: "number.circle.fill",
+                            title: store.language == .vi ? "Phiên bản" : "Version",
+                            value: "v\(appMarketingVersion)",
+                            color: accent
+                        )
+                        syncMiniStat(
+                            icon: "hammer.fill",
+                            title: "Build",
+                            value: "#\(appBuildVersion)",
+                            color: .secondary
+                        )
+                        syncMiniStat(
+                            icon: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone",
+                            title: UIDevice.current.systemName,
+                            value: UIDevice.current.systemVersion,
+                            color: .secondary
+                        )
+                    }
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.green)
+                        Text(store.language == .vi
+                             ? "Trình phát sạch (không logo YouTube • phát tức thời)"
+                             : "Clean Native Player (No YouTube Logo • Instant Play)")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(12)

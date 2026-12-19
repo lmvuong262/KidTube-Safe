@@ -137,6 +137,7 @@ final class KidsTubeStore: ObservableObject {
         isAppActive = active
         familySync.setAppActive(active)
         if !active {
+            PersistentYouTubePlayerEngine.shared.pauseForBackground()
             flushSaveNow()
         }
     }
@@ -824,12 +825,16 @@ final class KidsTubeStore: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
 
         let histKey = "\(activeChild.id)_\(video.id)"
-        activeResumeSeconds = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
+        let resumeSec = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
+        activeResumeSeconds = resumeSec
+        // Kick off pre-warmed engine SYNCHRONOUSLY inside tap gesture (zero SwiftUI layout wait!)
+        PersistentYouTubePlayerEngine.shared.play(videoId: video.id, startSeconds: resumeSec)
         activeVideo = video
         recordWatchStart(video: video)
     }
 
     func closePlayer() {
+        PersistentYouTubePlayerEngine.shared.stopAndPark()
         activeVideo = nil
         unsavedWatchTickCounter = 0
         flushSaveNow()
