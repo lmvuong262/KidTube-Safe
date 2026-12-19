@@ -86,11 +86,10 @@ struct KidsTubeRootView: View {
             let sidebarWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 212 : 0
 
             ZStack {
-                // Off-screen 320x180 Warmup Anchor: Pre-warms YouTube IFrame runtime cleanly for instant playback!
+                // In-Bounds 320x180 Warmup Anchor (strictly behind opaque Layer 1 backdrop so WebKit never throttles pre-warming!)
                 PersistentPlayerWarmupAnchor(seedVideoId: store.approvedVideosForActiveChild.first?.id)
                     .frame(width: 320, height: 180)
-                    .offset(x: -5000, y: -5000)
-                    .opacity(0.001)
+                    .opacity(0.01)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 

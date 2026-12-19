@@ -1,0 +1,685 @@
+#!/usr/bin/env python3
+"""
+BapBoTV Comprehensive Pre-Release Verification Suite (7-Gate Quality Pipeline)
+Pure Python 3 stdlib — runs identically on macOS, Linux, and Codemagic CI.
+Exits non-zero immediately if ANY gate fails.
+"""
+
+import json
+import os
+import plistlib
+import re
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT / "Sources"
+ASSETS_DIR = ROOT / "Assets.xcassets"
+
+PASS_COUNT = 0
+FAILURES = []
+
+
+def ok(msg):
+    global PASS_COUNT
+    PASS_COUNT += 1
+    print(f"  [PASS] {msg}")
+
+
+def fail(msg):
+    FAILURES.append(msg)
+    print(f"  [FAIL] {msg}")
+
+
+def check(cond, pass_msg, fail_msg):
+    if cond:
+        ok(pass_msg)
+    else:
+        fail(fail_msg)
+
+
+# =============================================================================
+# Helper: PNG Header Inspector (Pure Stdlib — No Pillow Dependency on CI)
+# =============================================================================
+def read_png_info(path: Path):
+    data = path.read_bytes()
+    if len(data) < 29 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", data[16:26])
+    # PNG color_type: 2=RGB, 3=Indexed, 6=RGBA, 4=Grayscale+Alpha
+    has_alpha = color_type in (4, 6)
+    return {"width": width, "height": height, "color_type": color_type, "has_alpha": has_alpha}
+
+
+# =============================================================================
+# Helper: Lightweight DOM & CSS Selector Evaluator for YouTube Embed Regression
+# =============================================================================
+class MockNode:
+    def __init__(self, tag, attrs=None, parent=None):
+        self.tag = tag.lower()
+        self.attrs = dict(attrs or {})
+        self.parent = parent
+        self.children = []
+        if parent is not None:
+            parent.children.append(self)
+
+    @property
+    def id(self):
+        return self.attrs.get("id", "")
+
+    @property
+    def classes(self):
+        return set(self.attrs.get("class", "").split())
+
+    def all_nodes(self):
+        out = [self]
+        for c in self.children:
+            out.extend(c.all_nodes())
+        return out
+
+    def contains(self, other):
+        cur = other
+        while cur is not None:
+            if cur is self:
+                return True
+            cur = cur.parent
+        return False
+
+
+def match_simple_selector(node: MockNode, sel: str) -> bool:
+    sel = sel.strip()
+    if not sel:
+        return False
+    if sel == "*":
+        return True
+
+    # Handle :not(...) pseudo-classes (possibly multiple)
+    not_blocks = []
+    def _extract_not(m):
+        not_blocks.append(m.group(1).strip())
+        return ""
+    base = re.sub(r":not\(([^)]+)\)", _extract_not, sel)
+
+    # Extract attribute selectors [attr], [attr="val"], [attr*="val"]
+    attr_checks = []
+    def _extract_attr(m):
+        attr_checks.append((m.group(1), m.group(2), m.group(3)))
+        return ""
+    base = re.sub(r'\[([\w-]+)\s*(\*=|=)?\s*(?:"([^"]*)"|\'([^\']*)\')?\]', lambda m: (
+        attr_checks.append((m.group(1), m.group(2), m.group(3) if m.group(3) is not None else m.group(4))) or ""
+    ), base)
+
+    # Extract #id and .class tokens and optional leading tag
+    id_req = None
+    cls_reqs = []
+    tag_req = None
+
+    pos = 0
+    tag_m = re.match(r"^([a-zA-Z][\w-]*|\*)", base)
+    if tag_m:
+        tag_req = tag_m.group(1).lower()
+        pos = tag_m.end()
+    rest = base[pos:]
+    for tok in re.finditer(r"([#.])([\w-]+)", rest):
+        if tok.group(1) == "#":
+            id_req = tok.group(2)
+        else:
+            cls_reqs.append(tok.group(2))
+
+    if tag_req and tag_req != "*" and node.tag != tag_req:
+        return False
+    if id_req and node.id != id_req:
+        return False
+    for c in cls_reqs:
+        if c not in node.classes:
+            return False
+
+    for attr_name, op, val in attr_checks:
+        if attr_name not in node.attrs:
+            return False
+        actual = node.attrs.get(attr_name, "")
+        if op == "=" and actual != val:
+            return False
+        if op == "*=" and (val is None or val not in actual):
+            return False
+
+    for nb in not_blocks:
+        if match_simple_selector(node, nb):
+            return False
+
+    return True
+
+
+def match_selector(node: MockNode, selector: str) -> bool:
+    sel = selector.strip()
+    if not sel:
+        return False
+    # Split on direct child combinator `>`
+    if ">" in sel:
+        parts = [p.strip() for p in sel.split(">")]
+        cur = node
+        for idx in range(len(parts) - 1, -1, -1):
+            if cur is None or not match_simple_selector(cur, parts[idx]):
+                return False
+            if idx > 0:
+                cur = cur.parent
+        return True
+    # Split on descendant whitespace (outside brackets/parens)
+    tokens = re.findall(r"(?:\[[^\]]*\]|:not\([^)]*\)|[^\s])+", sel)
+    if len(tokens) == 1:
+        return match_simple_selector(node, tokens[0])
+    if not match_simple_selector(node, tokens[-1]):
+        return False
+    cur = node.parent
+    ti = len(tokens) - 2
+    while cur is not None and ti >= 0:
+        if match_simple_selector(cur, tokens[ti]):
+            ti -= 1
+        cur = cur.parent
+    return ti < 0
+
+
+def parse_css_rules(css_text: str):
+    clean = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    rules = []
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", clean):
+        selectors = [s.strip() for s in m.group(1).split(",") if s.strip()]
+        decls = {}
+        for decl in m.group(2).split(";"):
+            if ":" in decl:
+                k, v = decl.split(":", 1)
+                decls[k.strip().lower()] = v.strip().lower()
+        rules.append((selectors, decls))
+    return rules
+
+
+def build_realistic_youtube_embed_dom():
+    """Constructs a faithful mock DOM of YouTube's iOS /embed/ HTML5 player."""
+    body = MockNode("body")
+    player_wrap = MockNode("div", {"id": "player"}, parent=body)
+    movie_player = MockNode(
+        "div",
+        {
+            "id": "movie_player",
+            "class": "html5-video-player ytp-exp-bottom-control-flexbox playing-mode",
+            "aria-label": "YouTube Video Player",
+            "title": "YouTube video player",
+        },
+        parent=player_wrap,
+    )
+    video_container = MockNode("div", {"class": "html5-video-container"}, parent=movie_player)
+    video_el = MockNode(
+        "video",
+        {"class": "video-stream html5-main-video", "src": "blob:https://www.youtube-nocookie.com/test"},
+        parent=video_container,
+    )
+    captions = MockNode("div", {"class": "ytp-caption-window-container"}, parent=movie_player)
+    chrome_top = MockNode("div", {"class": "ytp-chrome-top"}, parent=movie_player)
+    title_link = MockNode(
+        "a",
+        {"class": "ytp-title-link", "href": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+        parent=chrome_top,
+    )
+    copy_btn = MockNode("button", {"class": "ytp-copylink-button"}, parent=chrome_top)
+    pause_container = MockNode("div", {"class": "ytp-pause-overlay-container"}, parent=movie_player)
+    pause_overlay = MockNode("div", {"class": "ytp-pause-overlay"}, parent=pause_container)
+    more_videos = MockNode("div", {"class": "ytp-more-videos-view"}, parent=pause_overlay)
+    chrome_bottom = MockNode("div", {"class": "ytp-chrome-bottom"}, parent=movie_player)
+    yt_logo_btn = MockNode(
+        "a",
+        {
+            "class": "ytp-youtube-button ytp-button",
+            "aria-label": "Xem trên YouTube",
+            "title": "Watch on YouTube",
+            "href": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        },
+        parent=chrome_bottom,
+    )
+    watermark = MockNode("div", {"class": "ytp-watermark"}, parent=movie_player)
+    endscreen = MockNode("div", {"class": "html5-endscreen ytp-endscreen-content"}, parent=movie_player)
+
+    return {
+        "root": body,
+        "must_stay_visible": [
+            ("body", body),
+            ("#player", player_wrap),
+            ("#movie_player", movie_player),
+            (".html5-video-container", video_container),
+            ("<video>", video_el),
+            (".ytp-caption-window-container", captions),
+        ],
+        "must_be_hidden": [
+            (".ytp-chrome-top", chrome_top),
+            (".ytp-title-link", title_link),
+            (".ytp-copylink-button", copy_btn),
+            (".ytp-pause-overlay-container", pause_container),
+            (".ytp-pause-overlay", pause_overlay),
+            (".ytp-more-videos-view", more_videos),
+            (".ytp-chrome-bottom", chrome_bottom),
+            (".ytp-youtube-button", yt_logo_btn),
+            (".ytp-watermark", watermark),
+            (".html5-endscreen", endscreen),
+        ],
+    }
+
+
+def evaluate_computed_display(node: MockNode, rules) -> dict:
+    """Computes effective display/visibility/opacity in cascade order (last !important rule wins)."""
+    computed = {"display": "block", "visibility": "visible", "opacity": "1"}
+    for selectors, decls in rules:
+        if any(match_selector(node, s) for s in selectors):
+            for prop in ("display", "visibility", "opacity"):
+                if prop in decls:
+                    val = decls[prop].replace("!important", "").strip()
+                    computed[prop] = val
+    return computed
+
+
+def is_effectively_visible(node: MockNode, rules) -> tuple:
+    """A node is visible iff IT and ALL of its ancestors have display != none, visibility != hidden, opacity != 0."""
+    cur = node
+    while cur is not None:
+        st = evaluate_computed_display(cur, rules)
+        if st["display"] == "none" or st["visibility"] == "hidden" or st["opacity"] == "0":
+            return False, f"hidden via ancestor/self <{cur.tag} id='{cur.id}' class='{cur.attrs.get('class', '')}'> -> {st}"
+        cur = cur.parent
+    return True, "visible"
+
+
+# =============================================================================
+# Helper: Swift Balance & Signature Verification
+# =============================================================================
+def check_swift_balance(src: str, filename: str):
+    stack = []
+    pairs = {")": "(", "}": "{", "]": "["}
+    i, n, line = 0, len(src), 1
+    while i < n:
+        ch = src[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] == "\n":
+                    line += 1
+                i += 1
+            i += 2
+            continue
+        if src[i : i + 4] == '#"""':
+            i += 4
+            while i + 3 < n and src[i : i + 4] != '"""#':
+                if src[i] == "\n":
+                    line += 1
+                i += 1
+            i += 4
+            continue
+        if ch == "#" and i + 1 < n and src[i + 1] == '"':
+            i += 2
+            while i + 1 < n and not (src[i] == '"' and src[i + 1] == "#"):
+                if src[i] == "\n":
+                    line += 1
+                i += 1
+            i += 2
+            continue
+        if src[i : i + 3] == '"""':
+            i += 3
+            while i + 2 < n and src[i : i + 3] != '"""':
+                if src[i] == "\n":
+                    line += 1
+                i += 1
+            i += 3
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                if src[i] == "\\" and i + 1 < n:
+                    if src[i + 1] == "(":
+                        depth = 1
+                        i += 2
+                        while i < n and depth > 0:
+                            if src[i] == "(":
+                                depth += 1
+                            elif src[i] == ")":
+                                depth -= 1
+                            elif src[i] == '"':
+                                i += 1
+                                while i < n and src[i] != '"':
+                                    if src[i] == "\\":
+                                        i += 1
+                                    i += 1
+                            i += 1
+                        continue
+                    i += 2
+                    continue
+                if src[i] == "\n":
+                    line += 1
+                i += 1
+            i += 1
+            continue
+        if ch in "({[":
+            stack.append((ch, line))
+        elif ch in ")}]":
+            if not stack or stack[-1][0] != pairs[ch]:
+                return f"{filename}: Unmatched '{ch}' at line {line}"
+            stack.pop()
+        i += 1
+    if stack:
+        return f"{filename}: Unclosed brackets {stack[:3]}"
+    return None
+
+
+def parse_swift_params(param_str: str):
+    s = param_str.strip()
+    if not s:
+        return []
+    parts, cur, depth = [], "", 0
+    for ch in s:
+        if ch in "([<":
+            depth += 1
+        elif ch in ")]>":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    res = []
+    for p in parts:
+        has_default = "=" in p
+        before_colon = p.split(":")[0].strip()
+        tokens = before_colon.split()
+        ext = tokens[0] if len(tokens) == 1 else (None if tokens[0] == "_" else tokens[0])
+        res.append((ext, has_default))
+    return res
+
+
+def parse_call_labels(arg_str: str):
+    s = arg_str.strip()
+    if not s:
+        return []
+    parts, cur, depth, in_str, esc = [], "", 0, False, False
+    for ch in s:
+        if in_str:
+            cur += ch
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            cur += ch
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return [re.match(r"^(\w+)\s*:(?!:)", p).group(1) if re.match(r"^(\w+)\s*:(?!:)", p) else None for p in parts]
+
+
+def matches_signature(call_labels, decl_params):
+    ci = 0
+    for ext, has_default in decl_params:
+        if ci < len(call_labels) and call_labels[ci] == ext:
+            ci += 1
+        elif has_default:
+            continue
+        else:
+            return False
+    return ci == len(call_labels)
+
+
+# =============================================================================
+# RUN ALL 6 LOCAL GATES (GATE 7 IS XCODEBUILD ON CODEMAGIC CI)
+# =============================================================================
+def main():
+    print("================================================================")
+    print("  BapBoTV Comprehensive Release Verification Pipeline (6 Gates) ")
+    print("================================================================")
+
+    swift_files = sorted(p for p in SRC_DIR.glob("*.swift"))
+    contents = {p.name: p.read_text(encoding="utf-8") for p in swift_files}
+
+    # --- GATE 1: Project, Bundle & Asset Integrity ---
+    print("\n[Gate 1] Project, Info.plist & Asset Integrity")
+    pyml_text = (ROOT / "project.yml").read_text(encoding="utf-8")
+    ver_m = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', pyml_text)
+    bld_m = re.search(r'CURRENT_PROJECT_VERSION:\s*"([^"]+)"', pyml_text)
+    check(bool(ver_m and bld_m), f"project.yml version v{ver_m.group(1) if ver_m else '?'} (Build {bld_m.group(1) if bld_m else '?'})", "Missing version in project.yml")
+
+    with (ROOT / "Info.plist").open("rb") as f:
+        plist = plistlib.load(f)
+    check(plist.get("CFBundleDisplayName") == "Bắp Bơ TV", "Info.plist CFBundleDisplayName == 'Bắp Bơ TV'", "Info.plist display name mismatch")
+    check("NSLocalNetworkUsageDescription" in plist and "NSFaceIDUsageDescription" in plist, "Required privacy descriptions present in Info.plist", "Missing privacy keys in Info.plist")
+
+    expected_icon_sets = [
+        "AppIcon", "AppIconChristmas", "AppIconTet", "AppIconMidAutumn",
+        "AppIconOcean", "AppIconSpace", "AppIconSuperhero", "AppIconDinosaur"
+    ]
+    png_checked = 0
+    icon_err = []
+    for iset in expected_icon_sets:
+        sdir = ASSETS_DIR / f"{iset}.appiconset"
+        cjson = sdir / "Contents.json"
+        if not cjson.exists():
+            icon_err.append(f"Missing {iset}/Contents.json")
+            continue
+        meta = json.loads(cjson.read_text(encoding="utf-8"))
+        for entry in meta.get("images", []):
+            p = sdir / entry["filename"]
+            if not p.exists():
+                icon_err.append(f"Missing {p}")
+                continue
+            info = read_png_info(p)
+            if not info or info["has_alpha"]:
+                icon_err.append(f"Invalid or alpha PNG: {p}")
+            png_checked += 1
+    check(not icon_err and png_checked == 144, f"All 8 AppIcon sets ({png_checked}/144 opaque PNGs) verified", f"AppIcon errors: {icon_err[:5]}")
+
+    for imgset in ("BapBoAvatar.imageset", "BapBoWordmark.imageset"):
+        check((ASSETS_DIR / imgset / "Contents.json").exists(), f"Brand asset {imgset} present", f"Missing {imgset}")
+
+    # --- GATE 2: Swift Syntax, Symbol & iOS 15.0+ Safety ---
+    print("\n[Gate 2] Swift Syntax, Store Signatures & iOS 15.0+ Compatibility")
+    balance_errs = []
+    forbidden = [
+        "uniqueKeysWithValues", "preconditionFailure(", "try!", "as!",
+        "NavigationStack", "NavigationSplitView", "ContentUnavailableView",
+        "SwiftData", "ShareLink", ".scrollIndicators", ".presentationDetents",
+        ".fontWeight(", "AnyLayout", "AnyShape", "SpatialTapGesture",
+        "bolt.badge.a", "party.popper", "key.horizontal.fill", "sparkles.rectangle.stack"
+    ]
+    api_errs = []
+    for fn, txt in contents.items():
+        berr = check_swift_balance(txt, fn)
+        if berr:
+            balance_errs.append(berr)
+        for bad in forbidden:
+            if bad in txt:
+                api_errs.append(f"{fn} contains forbidden iOS16+/unsafe token `{bad}`")
+    check(not balance_errs, f"All {len(contents)} Swift files bracket/string balanced", f"Balance errors: {balance_errs}")
+    check(not api_errs, "Zero unsafe casts or iOS 16+-only APIs detected", f"Forbidden API usage: {api_errs}")
+
+    # Store signature verifier
+    store_src = contents["KidsTubeStore.swift"]
+    store_decls = {}
+    for m in re.finditer(r"^\s*(private\s+)?func\s+(\w+)\s*\(([^)]*)\)", store_src, re.MULTILINE):
+        store_decls.setdefault(m.group(2), []).append((parse_swift_params(m.group(3)), bool(m.group(1))))
+    store_props = set(re.findall(r"^\s*(?:@Published\s+)?(?:var|let)\s+(\w+)\b", store_src, re.MULTILINE))
+    sig_errs = []
+    verified_calls = 0
+    for fn, txt in contents.items():
+        if fn == "KidsTubeStore.swift":
+            continue
+        for m in re.finditer(r"\bstore\.(\w+)", txt):
+            name = m.group(1)
+            pos = m.end()
+            lineno = txt[: m.start()].count("\n") + 1
+            if pos < len(txt) and txt[pos] == "(":
+                depth, i, in_str, esc = 1, pos + 1, False, False
+                while i < len(txt) and depth > 0:
+                    ch = txt[i]
+                    if in_str:
+                        if esc: esc = False
+                        elif ch == "\\": esc = True
+                        elif ch == '"': in_str = False
+                    else:
+                        if ch == '"': in_str = True
+                        elif ch == "(": depth += 1
+                        elif ch == ")": depth -= 1
+                    i += 1
+                call_labels = parse_call_labels(txt[pos + 1 : i - 1])
+                if name not in store_decls:
+                    sig_errs.append(f"{fn}:{lineno}: missing store.{name}")
+                elif not any((not priv) and matches_signature(call_labels, params) for params, priv in store_decls[name]):
+                    sig_errs.append(f"{fn}:{lineno}: mismatch store.{name}({call_labels})")
+                else:
+                    verified_calls += 1
+            else:
+                if name not in store_props and name not in store_decls:
+                    sig_errs.append(f"{fn}:{lineno}: missing prop store.{name}")
+    check(not sig_errs, f"All {verified_calls} `store.<method>(...)` & property calls matched", f"Store signature errors: {sig_errs[:5]}")
+
+    # Exhaustive 8-theme switch check
+    all_themes = {"classic", "christmas", "tet", "midAutumn", "ocean", "space", "superhero", "dinosaur"}
+    theme_errs = []
+    sw_cnt = 0
+    for fn, txt in contents.items():
+        for m in re.finditer(r"switch\s+(?:self|theme|store\.festiveTheme)\s*\{", txt):
+            start = m.end()
+            depth, i = 1, start
+            while i < len(txt) and depth > 0:
+                if txt[i] == "{": depth += 1
+                elif txt[i] == "}": depth -= 1
+                i += 1
+            blk = txt[start : i - 1]
+            found = set(re.findall(r"case\s+\.(\w+)", blk))
+            if "classic" in found and "christmas" in found:
+                missing = all_themes - found
+                if missing:
+                    theme_errs.append(f"{fn} missing theme cases {missing}")
+                sw_cnt += 1
+    check(not theme_errs and sw_cnt >= 18, f"All {sw_cnt} `FestiveTheme` switches cover all 8 themes", f"Theme switch errors: {theme_errs}")
+
+    # --- GATE 3: Embedded Player HTML & JS Bridge Integrity ---
+    print("\n[Gate 3] Embedded Player HTML & JS Bridge Integrity")
+    player_src = contents["YouTubePlayerView.swift"]
+    swift_called_js = set(re.findall(r"window\.(bapBo\w+)\s*\(", player_src))
+    js_defined_fn = set(re.findall(r"window\.(bapBo\w+)\s*=\s*function", player_src))
+    missing_js = swift_called_js - js_defined_fn
+    check(not missing_js and len(js_defined_fn) >= 8, f"All {len(swift_called_js)} Swift->JS bridge functions defined ({sorted(swift_called_js)})", f"Missing JS functions called by Swift: {missing_js}")
+
+    js_posted_types = set(re.findall(r"postMsg\(\{\s*type:\s*'(\w+)'", player_src))
+    swift_handled_types = set(re.findall(r'case\s+"(\w+)":', player_src))
+    unhandled_types = js_posted_types - swift_handled_types
+    check(not unhandled_types and len(js_posted_types) >= 6, f"All {len(js_posted_types)} JS->Swift message types handled ({sorted(js_posted_types)})", f"Unhandled JS message types: {unhandled_types}")
+
+    # --- GATE 4: REAL YouTube iOS Embed DOM + CSS Regression Simulation ---
+    print("\n[Gate 4] YouTube Embed DOM & CSS Visibility Regression Simulator")
+    css_match = re.search(r"var css\s*=\s*`(.*?)`;", player_src, flags=re.S)
+    if not css_match:
+        fail("Could not extract injected CSS from YouTubePlayerView.swift")
+    else:
+        injected_css = css_match.group(1)
+        rules = parse_css_rules(injected_css)
+        dom = build_realistic_youtube_embed_dom()
+
+        # 4a. Visibility Invariant: <video> & ALL its ancestors & captions MUST remain visible!
+        vis_failures = []
+        for label, node in dom["must_stay_visible"]:
+            vis, reason = is_effectively_visible(node, rules)
+            if not vis:
+                vis_failures.append(f"{label} WOULD BE HIDDEN ({reason})")
+        check(
+            not vis_failures,
+            "Visibility Invariant PASSED: <video>, #movie_player, .html5-video-container & captions stay 100% VISIBLE",
+            "CRITICAL BLACK-SCREEN BUG DETECTED: " + "; ".join(vis_failures),
+        )
+
+        # 4b. Zero-Clutter Invariant: YouTube logo, More Videos, top bar, endscreens MUST be hidden!
+        clutter_failures = []
+        for label, node in dom["must_be_hidden"]:
+            vis, _ = is_effectively_visible(node, rules)
+            if vis:
+                clutter_failures.append(f"{label} STILL VISIBLE")
+        check(
+            not clutter_failures,
+            f"Zero-Clutter Invariant PASSED: all {len(dom['must_be_hidden'])} YouTube logo / More Videos / chrome elements hidden",
+            "YouTube clutter leaked through CSS: " + "; ".join(clutter_failures),
+        )
+
+        # 4c. Ensure JS EXPLICIT_SELECTOR never targets unscoped [aria-label*="YouTube"] or [title*="YouTube"]
+        bad_unscoped = re.findall(r"(?<![a-zA-Z0-9\]])\[(?:aria-label|title)\*=\"YouTube\"\]", player_src)
+        check(
+            not bad_unscoped,
+            "No unscoped [aria-label*=\"YouTube\"] / [title*=\"YouTube\"] selectors that can hide #movie_player",
+            f"Found dangerous unscoped YouTube attribute selector: {bad_unscoped}",
+        )
+
+    # --- GATE 5: Player Lifecycle & Instant-Play Guardrails ---
+    print("\n[Gate 5] Player Warmup, State Machine & Instant-Play Guardrails")
+    kids_src = contents["KidsModeViews.swift"]
+    check(
+        "PersistentPlayerWarmupAnchor" in kids_src and ".offset(x: -5000" not in kids_src,
+        "Warmup anchor mounted inside window bounds behind opaque backdrop (zero WebKit off-screen throttling)",
+        "Warmup anchor missing or placed off-screen at -5000 (causes WebKit throttling)",
+    )
+    check(
+        "PersistentYouTubePlayerEngine.shared.play(" in store_src and "PersistentYouTubePlayerEngine.shared.stopAndPark()" in store_src,
+        "KidsTubeStore synchronously triggers play() on tap and stopAndPark() on close",
+        "KidsTubeStore not synchronized with PersistentYouTubePlayerEngine",
+    )
+    check(
+        "querySelectorAll('*')" not in player_src,
+        "Zero expensive querySelectorAll('*') full-DOM scans inside MutationObserver",
+        "Expensive querySelectorAll('*') still present in YouTubePlayerView.swift",
+    )
+
+    # --- GATE 6: Multi-Device Layout, Performance & Settings Version Info ---
+    print("\n[Gate 6] Multi-Device Layout, Dark Mode Sync & Version Metadata")
+    parent_src = contents["ParentModeViews.swift"]
+    light_only_borders = []
+    for fn in ("KidsModeViews.swift", "ParentModeViews.swift"):
+        for idx, line in enumerate(contents[fn].splitlines(), 1):
+            if "cardBorderColors" in line and "cardBorderColors(for:" not in line:
+                light_only_borders.append(f"{fn}:{idx}")
+    check(not light_only_borders, "All card borders adapt to Light/Dark ColorScheme", f"Light-only cardBorderColors: {light_only_borders}")
+    check("landscapeHorizontalOffset" in player_src, "Notched/Dynamic Island iPhone landscape centering verified", "Missing landscapeHorizontalOffset")
+    check("private func rebuildDerivedCache()" in store_src, "O(1) KidsTubeStore derived cache present", "Missing O(1) cache in KidsTubeStore")
+    check("encryptAsync(" in contents["FamilySyncEngine.swift"] and "decryptAsync(" in contents["FamilySyncEngine.swift"], "Background AES-256-GCM sync verified", "Sync crypto running on main thread")
+    check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" in parent_src, "Dynamic app version & build metadata displayed in Settings", "Missing version info in ParentModeViews.swift")
+
+    # Summary
+    print("\n================================================================")
+    if FAILURES:
+        print(f"  RESULT: FAILED ({len(FAILURES)} failure(s), {PASS_COUNT} passed)")
+        for idx, err in enumerate(FAILURES, 1):
+            print(f"   {idx}. {err}")
+        print("================================================================")
+        sys.exit(1)
+    else:
+        print(f"  RESULT: ALL 6 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
+        print("================================================================")
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -449,8 +449,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               var h = Math.max(1, window.innerHeight || 180);
               var el = document.getElementById('player');
               if (el) {
-                el.style.width = w + 'px';
-                el.style.height = h + 'px';
+                el.style.width = '100%';
+                el.style.height = '100%';
               }
               if (player && typeof player.setSize === 'function') {
                 try { player.setSize(w, h); } catch (e) {}
@@ -694,7 +694,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     /// 5-Layer CSP-Proof Embed Stripper (isolated .defaultClient world, all frames, only activates inside /embed/).
-    /// Keeps ONLY <video> and captions visible — permanently removes YouTube logo, "Video khác" (More videos), pause overlay & endscreens.
+    /// Strictly protects #movie_player, .html5-video-container, <video> & captions while removing YouTube logo, "Video khác", top bar & endscreens.
     private static let iframeCleanOverlayScript: String = """
     (function() {
       // Only operate inside YouTube embed frames (never touch the outer wrapper container)
@@ -704,6 +704,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
       var css = `
         html, body {
+          width: 100% !important;
+          height: 100% !important;
           background: #000 !important;
           overflow: hidden !important;
           user-select: none !important;
@@ -723,7 +725,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           max-height: 0 !important;
           overflow: hidden !important;
         }
-        /* Explicit fallback across Desktop & Mobile YouTube embed classes & links */
+        /* Explicit YouTube chrome/logo/More Videos selectors (STRICTLY scoped — NEVER matches #movie_player!) */
         [class*="pause-overlay"],
         [class*="more-videos"],
         [class*="related-video"],
@@ -760,16 +762,40 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         .ytp-title,
         a[href*="youtube.com"],
         a[href*="youtu.be"],
-        [aria-label*="YouTube"],
-        [title*="YouTube"] {
+        a[aria-label*="YouTube"],
+        button[aria-label*="YouTube"],
+        a[title*="YouTube"],
+        button[title*="YouTube"] {
           display: none !important;
           opacity: 0 !important;
           visibility: hidden !important;
           pointer-events: none !important;
         }
-        video, .html5-main-video {
+        /* POSITIVE PROTECTION INVARIANT: Video player root, container & <video> ALWAYS stay visible and full-bleed! */
+        #player,
+        #movie_player,
+        .html5-video-player,
+        .html5-video-container {
+          display: block !important;
           visibility: visible !important;
           opacity: 1 !important;
+          width: 100% !important;
+          height: 100% !important;
+          max-width: none !important;
+          max-height: none !important;
+        }
+        video,
+        .html5-main-video {
+          display: block !important;
+          visibility: visible !important;
+          opacity: 1 !important;
+          position: absolute !important;
+          inset: 0 !important;
+          left: 0 !important;
+          top: 0 !important;
+          width: 100% !important;
+          height: 100% !important;
+          object-fit: contain !important;
         }
       `;
 
@@ -809,10 +835,14 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         } catch (e) {}
       }
 
-      var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, HEAD: 1, TEMPLATE: 1 };
+      var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, HEAD: 1, TEMPLATE: 1, VIDEO: 1 };
       var EXPLICIT_SELECTOR = [
         'a[href*="youtube.com"]',
         'a[href*="youtu.be"]',
+        'a[aria-label*="YouTube"]',
+        'button[aria-label*="YouTube"]',
+        'a[title*="YouTube"]',
+        'button[title*="YouTube"]',
         '[class*="pause-overlay"]',
         '[class*="more-videos"]',
         '[class*="related-video"]',
@@ -840,10 +870,20 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         '[class*="spinner"]',
         '[class*="bezel"]',
         '.ytp-scroll-min',
-        '.ytp-title',
-        '[aria-label*="YouTube"]',
-        '[title*="YouTube"]'
+        '.ytp-title'
       ].join(',');
+
+      function isProtectedVideoPath(el, video) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.tagName === 'VIDEO' || el.tagName === 'BODY' || el.tagName === 'HTML') return true;
+        if (el.id === 'movie_player' || el.id === 'player') return true;
+        var cls = (typeof el.className === 'string') ? el.className : '';
+        if (cls.indexOf('html5-video-player') !== -1 || cls.indexOf('html5-video-container') !== -1 || cls.indexOf('html5-main-video') !== -1) {
+          return true;
+        }
+        if (video && (el === video || el.contains(video))) return true;
+        return false;
+      }
 
       function isCaptionNode(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -855,9 +895,22 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         return false;
       }
 
-      function hideNode(el) {
+      function ensureVisible(el) {
+        if (!el || el.nodeType !== 1) return;
+        if (el.hidden) {
+          el.hidden = false;
+          try { el.removeAttribute('hidden'); } catch (e) {}
+        }
+        try {
+          if (el.style.display === 'none') el.style.setProperty('display', 'block', 'important');
+          if (el.style.visibility === 'hidden') el.style.setProperty('visibility', 'visible', 'important');
+          if (el.style.opacity === '0') el.style.setProperty('opacity', '1', 'important');
+        } catch (e) {}
+      }
+
+      function hideNode(el, video) {
         if (!el || el.nodeType !== 1 || SKIP_TAGS[el.tagName]) return;
-        // Layer D: `hidden` attribute uses browser UA stylesheet — impossible for CSP to block!
+        if (isProtectedVideoPath(el, video) || isCaptionNode(el)) return;
         if (!el.hidden) {
           el.hidden = true;
           try { el.setAttribute('hidden', ''); } catch (e) {}
@@ -875,16 +928,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         try {
           var nodes = root.querySelectorAll(EXPLICIT_SELECTOR);
           for (var i = 0; i < nodes.length; i++) {
-            var n = nodes[i];
-            if (video && (n === video || n.contains(video))) continue;
-            if (isCaptionNode(n)) continue;
-            hideNode(n);
+            hideNode(nodes[i], video);
           }
         } catch (e) {}
       }
 
       var isCleaning = false;
-      var rafScheduled = false;
+      var cleanTimer = null;
       var videoHooked = null;
 
       function cleanEmbedDOM() {
@@ -896,28 +946,36 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           var video = document.querySelector('video');
           var playerRoot = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
 
+          // 1. Defensively guarantee <video> and ALL its ancestors up to <body> are 100% visible!
+          if (playerRoot) ensureVisible(playerRoot);
+          if (video) {
+            ensureVisible(video);
+            var up = video.parentElement;
+            while (up && up !== document.documentElement) {
+              ensureVisible(up);
+              up = up.parentElement;
+            }
+          }
+
+          // 2. Hide every non-video, non-caption child of #movie_player
           if (playerRoot) {
             var children = playerRoot.children;
             for (var i = 0; i < children.length; i++) {
               var ch = children[i];
-              var cls = (typeof ch.className === 'string') ? ch.className : '';
-              var isVideoWrap = cls.indexOf('html5-video-container') !== -1 || (video && (ch === video || ch.contains(video)));
-              if (isVideoWrap) {
+              if (isProtectedVideoPath(ch, video)) {
                 if (video) {
                   var subs = ch.children;
                   for (var j = 0; j < subs.length; j++) {
-                    if (subs[j] !== video && !subs[j].contains(video) && !isCaptionNode(subs[j])) {
-                      hideNode(subs[j]);
-                    }
+                    hideNode(subs[j], video);
                   }
                 }
               } else if (!isCaptionNode(ch)) {
-                hideNode(ch);
+                hideNode(ch, video);
               }
             }
           }
 
-          // Walk UP from <video> to <body> and hide every non-caption sibling (covers mobile YouTube wrappers too!)
+          // 3. Walk up from <video> to <body> and hide non-caption overlay siblings
           if (video) {
             var cur = video;
             while (cur && cur !== document.body && cur.parentElement) {
@@ -926,7 +984,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               for (var k = 0; k < sibs.length; k++) {
                 var s = sibs[k];
                 if (s === cur || isCaptionNode(s)) continue;
-                hideNode(s);
+                hideNode(s, video);
               }
               cur = parent;
             }
@@ -935,10 +993,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             if (videoHooked !== video) {
               videoHooked = video;
               var pulseClean = function() {
-                scheduleClean();
-                setTimeout(scheduleClean, 40);
-                setTimeout(scheduleClean, 160);
-                setTimeout(scheduleClean, 420);
+                cleanEmbedDOM();
+                setTimeout(cleanEmbedDOM, 50);
+                setTimeout(cleanEmbedDOM, 180);
               };
               video.addEventListener('pause', pulseClean, true);
               video.addEventListener('play', pulseClean, true);
@@ -948,34 +1005,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             }
           }
 
-          // Explicit wildcard sweep across main document & any Shadow DOM hosts
+          // 4. Lightweight targeted selector sweep (zero expensive full-DOM wildcard walks)
           sweepExplicit(document, video);
-          var allEls = document.querySelectorAll('*');
-          for (var z = 0; z < allEls.length; z++) {
-            if (allEls[z].shadowRoot) {
-              sweepExplicit(allEls[z].shadowRoot, video);
-            }
-          }
         } finally {
           isCleaning = false;
         }
       }
 
       function scheduleClean() {
-        if (rafScheduled) return;
-        rafScheduled = true;
-        var runner = function() {
-          rafScheduled = false;
+        if (cleanTimer) return;
+        cleanTimer = setTimeout(function() {
+          cleanTimer = null;
           cleanEmbedDOM();
-        };
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(runner);
-        } else {
-          setTimeout(runner, 16);
-        }
+        }, 60);
       }
 
-      // Immediate run + DOMContentLoaded + live MutationObserver (installed only once per frame)
       cleanEmbedDOM();
       if (!window.__bapBoStripInstalled) {
         window.__bapBoStripInstalled = true;
@@ -988,12 +1032,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           var obs = new MutationObserver(function() {
             if (!isCleaning) scheduleClean();
           });
-          obs.observe(target, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['style', 'class', 'hidden']
-          });
+          obs.observe(target, { childList: true, subtree: true });
         };
         if (document.documentElement) {
           startObserver();
@@ -1001,12 +1040,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           document.addEventListener('DOMContentLoaded', startObserver, { once: true });
         }
 
-        // Fast startup sweeps during first 3 seconds while YouTube hydrates player controls
         setTimeout(cleanEmbedDOM, 120);
-        setTimeout(cleanEmbedDOM, 350);
-        setTimeout(cleanEmbedDOM, 800);
-        setTimeout(cleanEmbedDOM, 1600);
-        setTimeout(cleanEmbedDOM, 2800);
+        setTimeout(cleanEmbedDOM, 380);
+        setTimeout(cleanEmbedDOM, 900);
+        setTimeout(cleanEmbedDOM, 1800);
       }
     })();
     """
