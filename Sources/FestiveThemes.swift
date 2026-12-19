@@ -261,217 +261,661 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Glassmorphism Thematic Video Card Frame (Adaptive Light/Dark + Crisp Vector Medallion)
+// MARK: - Illustrated Picture-Frame Video Card Decoration (Double Frame + Stitched Bottom + Cute Corner Characters)
 
 struct FestiveVideoCardFrameOverlay: View {
     let theme: FestiveTheme
     var cornerRadius: CGFloat = 19
     @Environment(\.colorScheme) private var colorScheme
 
+    /// Outward bleed so cute corner illustrations peek naturally beyond the frame border without clipping.
+    private let bleed: CGFloat = 18
+
     var body: some View {
-        let isDark = (colorScheme == .dark)
-        ZStack {
-            // 1. Primary Thematic Gradient Bezel
+        if theme == .classic {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(
-                    LinearGradient(
-                        colors: theme.cardBorderColors(for: colorScheme),
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: theme == .classic ? 0.7 : 1.65
+                    Color(uiColor: .separator).opacity(colorScheme == .dark ? 0.34 : 0.22),
+                    lineWidth: 0.7
                 )
+                .allowsHitTesting(false)
+        } else {
+            Canvas { context, size in
+                let b = Double(bleed)
+                let cw = max(1.0, Double(size.width) - b * 2.0)
+                let ch = max(1.0, Double(size.height) - b * 2.0)
+                let cr = Double(cornerRadius)
+                let cardRect = CGRect(x: b, y: b, width: cw, height: ch)
+                let thumbH = max(40.0, (cw - 18.0) * 9.0 / 16.0)
+                let thumbBottomY = b + 9.0 + thumbH
 
-            // 2. Refined Glassmorphism Specular Top Sheen
-            RoundedRectangle(cornerRadius: max(4, cornerRadius - 1.5), style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(theme == .classic ? (isDark ? 0.08 : 0.35) : (isDark ? 0.22 : 0.48)),
-                            Color.white.opacity(0.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .center
-                    ),
-                    lineWidth: 0.8
-                )
-                .padding(1.5)
-
-            // 3. Sleek Thematic Corner Medallion + Subtle Accent (Never crowds title or duration badge!)
-            if theme != .classic {
-                cornerOrnaments
+                drawDoublePictureFrame(in: &context, rect: cardRect, radius: cr)
+                drawRightBarMotifs(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
+                drawCornerCharacters(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
             }
+            .padding(-bleed)
+            .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
     }
 
-    @ViewBuilder
-    private var cornerOrnaments: some View {
-        VStack {
-            HStack(alignment: .top) {
-                medallionBadge
-                Spacer()
-                topRightAccent
-            }
-            Spacer()
-        }
-        .padding(13)
-    }
+    // MARK: - 1. Vibrant Double Frame + Playful Bottom Stitched Line
 
-    @ViewBuilder
-    private var medallionBadge: some View {
+    private func drawDoublePictureFrame(in context: inout GraphicsContext, rect: CGRect, radius: Double) {
+        let outerPath = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        let innerRect = rect.insetBy(dx: 3.6, dy: 3.6)
+        let innerPath = Path(roundedRect: innerRect, cornerRadius: max(6.0, radius - 3.6), style: .continuous)
+
+        let outerColors = theme.cardBorderColors(for: colorScheme)
+        let innerColor: Color
+        let dashColor: Color
+
         switch theme {
         case .classic:
-            EmptyView()
-
+            return
         case .christmas:
-            themedCircleBadge(
-                colors: [Color(red: 0.86, green: 0.14, blue: 0.24), Color(red: 0.10, green: 0.56, blue: 0.30)],
-                rim: Color.white.opacity(0.90)
-            ) {
-                Image(systemName: "snowflake")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-
+            innerColor = Color.white.opacity(0.88)
+            dashColor = Color.white.opacity(0.92)
         case .tet:
-            themedCircleBadge(
-                colors: [Color(red: 0.90, green: 0.14, blue: 0.15), Color(red: 0.96, green: 0.46, blue: 0.10)],
-                rim: Color(red: 1.0, green: 0.85, blue: 0.24)
-            ) {
-                ZStack {
-                    ForEach(0..<5, id: \.self) { i in
-                        Circle()
-                            .fill(Color(red: 1.0, green: 0.86, blue: 0.22))
-                            .frame(width: 4.0, height: 4.0)
-                            .offset(y: -3.0)
-                            .rotationEffect(.degrees(Double(i) * 72))
-                    }
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 2.6, height: 2.6)
+            innerColor = Color(red: 1.0, green: 0.88, blue: 0.34).opacity(0.92)
+            dashColor = Color(red: 1.0, green: 0.88, blue: 0.34).opacity(0.95)
+        case .midAutumn:
+            innerColor = Color(red: 1.0, green: 0.86, blue: 0.38).opacity(0.86)
+            dashColor = Color(red: 1.0, green: 0.88, blue: 0.42).opacity(0.92)
+        case .ocean:
+            innerColor = Color.white.opacity(0.84)
+            dashColor = Color(red: 0.80, green: 0.97, blue: 1.0).opacity(0.92)
+        case .space:
+            innerColor = Color(red: 0.56, green: 0.92, blue: 1.0).opacity(0.82)
+            dashColor = Color(red: 0.72, green: 0.96, blue: 1.0).opacity(0.90)
+        case .superhero:
+            innerColor = Color(red: 1.0, green: 0.86, blue: 0.24).opacity(0.92)
+            dashColor = Color(red: 1.0, green: 0.88, blue: 0.28).opacity(0.95)
+        case .dinosaur:
+            innerColor = Color(red: 0.90, green: 0.98, blue: 0.66).opacity(0.88)
+            dashColor = Color(red: 1.0, green: 0.88, blue: 0.36).opacity(0.92)
+        }
+
+        // Bold outer theme border
+        context.stroke(
+            outerPath,
+            with: .linearGradient(
+                Gradient(colors: outerColors),
+                startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+            ),
+            lineWidth: 3.4
+        )
+
+        // Crisp contrasting inner line
+        context.stroke(innerPath, with: .color(innerColor), lineWidth: 1.05)
+
+        // Playful stitched dashes along bottom bar (just like an illustrated kids picture frame)
+        let yDash = rect.maxY - 1.6
+        var x = rect.minX + 34.0
+        let xEnd = rect.maxX - 42.0
+        var stitch = Path()
+        while x < xEnd {
+            let segEnd = min(x + 11.0, xEnd)
+            stitch.move(to: CGPoint(x: x, y: yDash))
+            stitch.addLine(to: CGPoint(x: segEnd, y: yDash))
+            x += 18.0
+        }
+        context.stroke(stitch, with: .color(dashColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+    }
+
+    // MARK: - 2. Right-Side Vertical Garland Motifs (Leaves / Blossoms / Stars / Bubbles)
+
+    private func drawRightBarMotifs(in context: inout GraphicsContext, rect: CGRect, thumbBottomY: Double) {
+        let rx = rect.maxX - 1.2
+        let yStart = rect.minY + 46.0
+        let yStop = min(rect.maxY - 42.0, thumbBottomY + 14.0)
+        guard yStop > yStart + 10.0 else { return }
+
+        var y = yStart
+        var idx = 0
+        while y <= yStop {
+            switch theme {
+            case .classic:
+                break
+            case .christmas:
+                // Mini holly leaves + red berry
+                context.fill(Path(ellipseIn: CGRect(x: rx - 5.2, y: y - 2.5, width: 5.2, height: 5.0)), with: .color(Color(red: 0.10, green: 0.64, blue: 0.30)))
+                context.fill(Path(ellipseIn: CGRect(x: rx, y: y - 2.5, width: 5.2, height: 5.0)), with: .color(Color(red: 0.08, green: 0.54, blue: 0.24)))
+                context.fill(Path(ellipseIn: CGRect(x: rx - 2.2, y: y - 2.2, width: 4.4, height: 4.4)), with: .color(Color(red: 0.94, green: 0.16, blue: 0.20)))
+            case .tet:
+                let isMai = (idx % 2 == 0)
+                drawMiniFivePetalBlossom(
+                    in: &context, cx: rx, cy: y, r: 4.4,
+                    petal: isMai ? Color(red: 1.0, green: 0.84, blue: 0.18) : Color(red: 1.0, green: 0.52, blue: 0.70),
+                    center: isMai ? Color(red: 0.92, green: 0.36, blue: 0.08) : Color(red: 1.0, green: 0.86, blue: 0.24)
+                )
+            case .midAutumn:
+                drawFourStar(in: &context, cx: rx, cy: y, r: idx % 2 == 0 ? 4.8 : 3.4, color: Color(red: 1.0, green: 0.86, blue: 0.30))
+            case .ocean:
+                let br: Double = idx % 2 == 0 ? 3.8 : 2.8
+                let bRect = CGRect(x: rx - br, y: y - br, width: br * 2, height: br * 2)
+                context.fill(Path(ellipseIn: bRect), with: .color(Color(red: 0.34, green: 0.88, blue: 1.0).opacity(0.45)))
+                context.stroke(Path(ellipseIn: bRect), with: .color(Color.white.opacity(0.92)), lineWidth: 1.0)
+            case .space:
+                drawFourStar(in: &context, cx: rx, cy: y, r: idx % 2 == 0 ? 4.8 : 3.4, color: idx % 2 == 0 ? Color(red: 0.44, green: 0.90, blue: 1.0) : Color(red: 1.0, green: 0.88, blue: 0.42))
+            case .superhero:
+                if idx % 2 == 0 {
+                    drawMiniBolt(in: &context, cx: rx, cy: y, s: 8.5, fill: Color(red: 1.0, green: 0.85, blue: 0.18))
+                } else {
+                    drawFourStar(in: &context, cx: rx, cy: y, r: 3.8, color: Color.white)
                 }
+            case .dinosaur:
+                let leafCol = idx % 2 == 0 ? Color(red: 0.18, green: 0.72, blue: 0.30) : Color(red: 0.52, green: 0.82, blue: 0.18)
+                context.fill(Path(ellipseIn: CGRect(x: rx - 4.8, y: y - 2.6, width: 9.6, height: 5.2)), with: .color(leafCol))
+                context.fill(Path(ellipseIn: CGRect(x: rx - 1.4, y: y - 1.4, width: 2.8, height: 2.8)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.24)))
             }
-
-        case .midAutumn:
-            themedCircleBadge(
-                colors: [Color(red: 0.18, green: 0.15, blue: 0.46), Color(red: 0.92, green: 0.44, blue: 0.10)],
-                rim: Color(red: 1.0, green: 0.84, blue: 0.28)
-            ) {
-                Image(systemName: "moon.stars.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.34))
-            }
-
-        case .ocean:
-            themedCircleBadge(
-                colors: [Color(red: 0.06, green: 0.78, blue: 0.88), Color(red: 0.04, green: 0.42, blue: 0.84)],
-                rim: Color.white.opacity(0.90)
-            ) {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-
-        case .space:
-            themedCircleBadge(
-                colors: [Color(red: 0.14, green: 0.10, blue: 0.42), Color(red: 0.56, green: 0.24, blue: 0.94)],
-                rim: Color(red: 0.42, green: 0.88, blue: 1.0)
-            ) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color(red: 0.56, green: 0.92, blue: 1.0))
-            }
-
-        case .superhero:
-            themedCircleBadge(
-                colors: [Color(red: 0.07, green: 0.36, blue: 0.92), Color(red: 0.90, green: 0.13, blue: 0.22)],
-                rim: Color(red: 1.0, green: 0.84, blue: 0.20)
-            ) {
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.22))
-            }
-
-        case .dinosaur:
-            themedCircleBadge(
-                colors: [Color(red: 0.09, green: 0.56, blue: 0.26), Color(red: 0.86, green: 0.58, blue: 0.08)],
-                rim: Color(red: 0.92, green: 0.98, blue: 0.66)
-            ) {
-                Image(systemName: "pawprint.fill")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.34))
-            }
+            y += 28.0
+            idx += 1
         }
     }
 
-    @ViewBuilder
-    private var topRightAccent: some View {
+    // MARK: - 3. Cute Illustrated Characters Perched ON the Frame Corners (Zero Top-Left Blocking!)
+
+    private func drawCornerCharacters(in context: inout GraphicsContext, rect: CGRect, thumbBottomY: Double) {
+        let trX = rect.maxX - 8.0
+        let trY = rect.minY + 8.0
+        let blX = rect.minX + 7.0
+        let blY = thumbBottomY - 12.0
+        let brX = rect.maxX - 9.0
+        let brY = rect.maxY - 5.0
+
         switch theme {
         case .classic:
-            EmptyView()
+            break
+
         case .christmas:
-            Image(systemName: "sparkle")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .shadow(color: Color.cyan.opacity(0.6), radius: 3)
+            // Faithfully inspired by the classic illustrated Christmas frame:
+            // Santa top-right + Christmas Tree bottom-left of thumbnail + Snowman bottom-right!
+            drawCuteSanta(in: &context, cx: trX, cy: trY, sc: 0.92)
+            drawCuteChristmasTree(in: &context, cx: blX, cy: blY, sc: 0.96)
+            drawCuteSnowman(in: &context, cx: brX, cy: brY, sc: 0.84)
+
         case .tet:
-            Circle()
-                .fill(Color(red: 1.0, green: 0.84, blue: 0.20))
-                .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(Color(red: 0.90, green: 0.16, blue: 0.16), lineWidth: 1.2))
+            // Red Tet Lantern top-right + Golden Apricot Branch left + Banh Chung bottom-right!
+            drawCuteTetLantern(in: &context, cx: trX, cy: trY + 4.0, sc: 0.95)
+            drawCuteTetBlossomBranch(in: &context, cx: blX, cy: blY, sc: 0.95)
+            drawCuteBanhChung(in: &context, cx: brX, cy: brY, sc: 0.88)
+
         case .midAutumn:
-            Image(systemName: "star.fill")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Color(red: 1.0, green: 0.86, blue: 0.30))
-                .shadow(color: Color.orange.opacity(0.55), radius: 3)
+            // Full Moon & Jade Rabbit top-right + Warm Lantern left + Star Lantern bottom-right!
+            drawCuteMoonBunny(in: &context, cx: trX, cy: trY, sc: 0.92)
+            drawCuteMidAutumnLantern(in: &context, cx: blX, cy: blY, sc: 0.95)
+            drawCuteStarLantern(in: &context, cx: brX, cy: brY, sc: 0.90)
+
         case .ocean:
-            Circle()
-                .stroke(Color.white.opacity(0.88), lineWidth: 1.2)
-                .background(Circle().fill(Color.cyan.opacity(0.32)))
-                .frame(width: 9, height: 9)
+            // Cute Smiling Whale top-right + Coral & Seaweed left + Cute Starfish bottom-right!
+            drawCuteOceanWhale(in: &context, cx: trX - 2.0, cy: trY + 1.0, sc: 0.92)
+            drawCuteOceanCoral(in: &context, cx: blX, cy: blY + 2.0, sc: 0.95)
+            drawCuteStarfish(in: &context, cx: brX, cy: brY, sc: 0.90)
+
         case .space:
-            Image(systemName: "star.fill")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Color(red: 0.48, green: 0.90, blue: 1.0))
-                .shadow(color: Color.purple.opacity(0.7), radius: 3)
+            // Cute Ringed Saturn Planet top-right + Cute Rocket left + Smiling Star bottom-right!
+            drawCuteSaturnPlanet(in: &context, cx: trX - 2.0, cy: trY + 2.0, sc: 0.92)
+            drawCuteRocket(in: &context, cx: blX, cy: blY, sc: 0.95)
+            drawCuteSmilingStar(in: &context, cx: brX, cy: brY, sc: 0.88)
+
         case .superhero:
-            Image(systemName: "star.fill")
-                .font(.system(size: 10, weight: .black))
-                .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.18))
-                .shadow(color: Color.red.opacity(0.6), radius: 3)
+            // Heroic 3-Color Shield top-right + Golden Comic Lightning left + Hero Star Badge bottom-right!
+            drawHeroShield(in: &context, cx: trX - 1.0, cy: trY + 1.0, sc: 0.92)
+            drawHeroLightningCrest(in: &context, cx: blX, cy: blY, sc: 0.95)
+            drawHeroStarMedal(in: &context, cx: brX, cy: brY, sc: 0.88)
+
         case .dinosaur:
-            Image(systemName: "leaf.fill")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(Color(red: 0.52, green: 0.92, blue: 0.34))
-                .shadow(color: Color.black.opacity(0.45), radius: 2)
+            // Cute Baby Green Dino top-right + Tropical Jungle Leaves left + Hatched Dino Egg bottom-right!
+            drawCuteBabyDino(in: &context, cx: trX - 2.0, cy: trY + 1.0, sc: 0.92)
+            drawCuteJungleCluster(in: &context, cx: blX, cy: blY + 2.0, sc: 0.95)
+            drawCuteDinoEgg(in: &context, cx: brX, cy: brY, sc: 0.88)
         }
     }
 
-    private func themedCircleBadge<Content: View>(
-        colors: [Color],
-        rim: Color,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        ZStack {
-            Circle()
-                .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 22, height: 22)
-                .overlay(Circle().stroke(rim, lineWidth: 1.2))
-            content()
+    // MARK: - Christmas Illustrations
+
+    private func drawCuteSanta(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Fluffy white beard
+        let beardRect = CGRect(x: cx - 19 * sc, y: cy - 6 * sc, width: 38 * sc, height: 25 * sc)
+        context.fill(Path(ellipseIn: beardRect), with: .color(.white))
+        context.stroke(Path(ellipseIn: beardRect), with: .color(Color.black.opacity(0.10)), lineWidth: 1.0)
+
+        // Red coat collar with 3 white buttons
+        let collar = CGRect(x: cx - 12 * sc, y: cy + 14 * sc, width: 24 * sc, height: 7 * sc)
+        context.fill(Path(roundedRect: collar, cornerRadius: 3.5 * sc), with: .color(Color(red: 0.88, green: 0.14, blue: 0.18)))
+        for k in [-1.0, 0.0, 1.0] {
+            context.fill(Path(ellipseIn: CGRect(x: cx + k * 4.8 * sc - 1.3 * sc, y: cy + 16.2 * sc, width: 2.6 * sc, height: 2.6 * sc)), with: .color(.white))
         }
-        .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1)
+
+        // Warm peach face
+        context.fill(Path(ellipseIn: CGRect(x: cx - 12.5 * sc, y: cy - 10 * sc, width: 25 * sc, height: 17 * sc)), with: .color(Color(red: 1.0, green: 0.89, blue: 0.78)))
+
+        // Red Santa hat
+        var hat = Path()
+        hat.move(to: CGPoint(x: cx - 14 * sc, y: cy - 6 * sc))
+        hat.addLine(to: CGPoint(x: cx + 14 * sc, y: cy - 6 * sc))
+        hat.addLine(to: CGPoint(x: cx + 4 * sc, y: cy - 23 * sc))
+        hat.addLine(to: CGPoint(x: cx - 4 * sc, y: cy - 20 * sc))
+        hat.closeSubpath()
+        context.fill(hat, with: .color(Color(red: 0.89, green: 0.13, blue: 0.18)))
+
+        // Hat pom-pom & fluffy white brim
+        context.fill(Path(ellipseIn: CGRect(x: cx + 1 * sc, y: cy - 26 * sc, width: 8.5 * sc, height: 8.5 * sc)), with: .color(.white))
+        context.fill(Path(roundedRect: CGRect(x: cx - 15.5 * sc, y: cy - 10.5 * sc, width: 31 * sc, height: 6.5 * sc), cornerRadius: 3.2 * sc), with: .color(.white))
+
+        // Rosy cheeks + eyes + cute red nose + mustache
+        context.fill(Path(ellipseIn: CGRect(x: cx - 12 * sc, y: cy - 1 * sc, width: 6.5 * sc, height: 5.5 * sc)), with: .color(Color(red: 0.96, green: 0.36, blue: 0.38).opacity(0.85)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 5.5 * sc, y: cy - 1 * sc, width: 6.5 * sc, height: 5.5 * sc)), with: .color(Color(red: 0.96, green: 0.36, blue: 0.38).opacity(0.85)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 6.5 * sc, y: cy - 4.5 * sc, width: 2.8 * sc, height: 2.8 * sc)), with: .color(Color(red: 0.18, green: 0.12, blue: 0.10)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 3.7 * sc, y: cy - 4.5 * sc, width: 2.8 * sc, height: 2.8 * sc)), with: .color(Color(red: 0.18, green: 0.12, blue: 0.10)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 2.8 * sc, y: cy - 2.0 * sc, width: 5.6 * sc, height: 4.6 * sc)), with: .color(Color(red: 0.92, green: 0.24, blue: 0.24)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 8.5 * sc, y: cy + 1.2 * sc, width: 8.8 * sc, height: 5.2 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 0.3 * sc, y: cy + 1.2 * sc, width: 8.8 * sc, height: 5.2 * sc)), with: .color(.white))
+    }
+
+    private func drawCuteChristmasTree(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Trunk
+        context.fill(Path(CGRect(x: cx - 3.6 * sc, y: cy + 13 * sc, width: 7.2 * sc, height: 7 * sc)), with: .color(Color(red: 0.48, green: 0.28, blue: 0.14)))
+
+        // Three rich evergreen tiers
+        let tiers: [(topY: Double, botY: Double, halfW: Double, col: Color)] = [
+            (-5, 14, 17.5, Color(red: 0.06, green: 0.48, blue: 0.22)),
+            (-15, 4, 13.5, Color(red: 0.09, green: 0.58, blue: 0.26)),
+            (-23, -5, 9.8, Color(red: 0.13, green: 0.66, blue: 0.30))
+        ]
+        for t in tiers {
+            var p = Path()
+            p.move(to: CGPoint(x: cx, y: cy + t.topY * sc))
+            p.addLine(to: CGPoint(x: cx - t.halfW * sc, y: cy + t.botY * sc))
+            p.addLine(to: CGPoint(x: cx + t.halfW * sc, y: cy + t.botY * sc))
+            p.closeSubpath()
+            context.fill(p, with: .color(t.col))
+        }
+
+        // Golden star on top
+        drawFiveStar(in: &context, cx: cx, cy: cy - 24 * sc, rOuter: 6.2 * sc, rInner: 2.6 * sc, color: Color(red: 1.0, green: 0.84, blue: 0.16))
+
+        // Tiny bright ornaments
+        let baubles: [(Double, Double, Color)] = [
+            (-5.5, 9.5, Color(red: 0.95, green: 0.20, blue: 0.24)),
+            (5.0, 9.5, Color(red: 1.0, green: 0.84, blue: 0.20)),
+            (-3.5, 0.0, Color(red: 0.28, green: 0.80, blue: 1.0)),
+            (3.8, -1.5, Color(red: 0.95, green: 0.20, blue: 0.24)),
+            (0.0, -9.5, Color(red: 1.0, green: 0.86, blue: 0.24))
+        ]
+        for (bx, by, col) in baubles {
+            context.fill(Path(ellipseIn: CGRect(x: cx + bx * sc - 2.1 * sc, y: cy + by * sc - 2.1 * sc, width: 4.2 * sc, height: 4.2 * sc)), with: .color(col))
+        }
+    }
+
+    private func drawCuteSnowman(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let headRect = CGRect(x: cx - 11.5 * sc, y: cy - 10.5 * sc, width: 23 * sc, height: 21 * sc)
+        context.fill(Path(ellipseIn: headRect), with: .color(Color(red: 0.99, green: 0.99, blue: 1.0)))
+        context.stroke(Path(ellipseIn: headRect), with: .color(Color.black.opacity(0.12)), lineWidth: 1.0)
+
+        // Earmuff headband + red muffs
+        var band = Path()
+        band.addArc(center: CGPoint(x: cx, y: cy), radius: 12.2 * sc, startAngle: .degrees(192), endAngle: .degrees(348), clockwise: false)
+        context.stroke(band, with: .color(Color(red: 0.56, green: 0.20, blue: 0.14)), lineWidth: 2.2 * sc)
+        context.fill(Path(ellipseIn: CGRect(x: cx - 15 * sc, y: cy - 3.5 * sc, width: 6.5 * sc, height: 8.5 * sc)), with: .color(Color(red: 0.90, green: 0.15, blue: 0.20)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 8.5 * sc, y: cy - 3.5 * sc, width: 6.5 * sc, height: 8.5 * sc)), with: .color(Color(red: 0.90, green: 0.15, blue: 0.20)))
+
+        // Eyes & orange carrot nose
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5.2 * sc, y: cy - 3.0 * sc, width: 2.6 * sc, height: 2.6 * sc)), with: .color(Color(red: 0.14, green: 0.14, blue: 0.18)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 2.6 * sc, y: cy - 3.0 * sc, width: 2.6 * sc, height: 2.6 * sc)), with: .color(Color(red: 0.14, green: 0.14, blue: 0.18)))
+        var nose = Path()
+        nose.move(to: CGPoint(x: cx, y: cy - 0.5 * sc))
+        nose.addLine(to: CGPoint(x: cx + 1.0 * sc, y: cy + 3.5 * sc))
+        nose.addLine(to: CGPoint(x: cx - 7.5 * sc, y: cy + 3.0 * sc))
+        nose.closeSubpath()
+        context.fill(nose, with: .color(Color(red: 0.96, green: 0.50, blue: 0.12)))
+
+        // Striped red-green scarf
+        let scarf = CGRect(x: cx - 11.5 * sc, y: cy + 7.5 * sc, width: 23 * sc, height: 5.8 * sc)
+        context.fill(Path(roundedRect: scarf, cornerRadius: 2.4 * sc), with: .color(Color(red: 0.90, green: 0.15, blue: 0.20)))
+        context.fill(Path(CGRect(x: cx - 5.5 * sc, y: cy + 7.5 * sc, width: 4.5 * sc, height: 5.8 * sc)), with: .color(Color(red: 0.12, green: 0.62, blue: 0.28)))
+        context.fill(Path(CGRect(x: cx + 3.5 * sc, y: cy + 7.5 * sc, width: 4.5 * sc, height: 5.8 * sc)), with: .color(Color(red: 0.12, green: 0.62, blue: 0.28)))
+    }
+
+    // MARK: - Tet Illustrations
+
+    private func drawCuteTetLantern(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // String
+        var str = Path()
+        str.move(to: CGPoint(x: cx, y: cy - 18 * sc))
+        str.addLine(to: CGPoint(x: cx, y: cy - 12 * sc))
+        context.stroke(str, with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)), lineWidth: 1.8 * sc)
+
+        // Glowing red lantern body
+        let body = CGRect(x: cx - 12 * sc, y: cy - 11 * sc, width: 24 * sc, height: 20 * sc)
+        context.fill(Path(roundedRect: body, cornerRadius: 9 * sc), with: .color(Color(red: 0.92, green: 0.12, blue: 0.14)))
+        context.stroke(Path(roundedRect: body, cornerRadius: 9 * sc), with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)), lineWidth: 1.3 * sc)
+        // Inner golden ribs
+        context.stroke(Path(ellipseIn: CGRect(x: cx - 6 * sc, y: cy - 10 * sc, width: 12 * sc, height: 18 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.24).opacity(0.75)), lineWidth: 1.0 * sc)
+        // Gold top/bottom caps
+        context.fill(Path(CGRect(x: cx - 6.5 * sc, y: cy - 13 * sc, width: 13 * sc, height: 3.2 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.20)))
+        context.fill(Path(CGRect(x: cx - 6.5 * sc, y: cy + 8.5 * sc, width: 13 * sc, height: 3.2 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.20)))
+        // Gold tassel
+        var tassel = Path()
+        tassel.move(to: CGPoint(x: cx, y: cy + 11.5 * sc))
+        tassel.addLine(to: CGPoint(x: cx, y: cy + 19 * sc))
+        tassel.move(to: CGPoint(x: cx - 2.5 * sc, y: cy + 11.5 * sc))
+        tassel.addLine(to: CGPoint(x: cx - 3.5 * sc, y: cy + 18 * sc))
+        tassel.move(to: CGPoint(x: cx + 2.5 * sc, y: cy + 11.5 * sc))
+        tassel.addLine(to: CGPoint(x: cx + 3.5 * sc, y: cy + 18 * sc))
+        context.stroke(tassel, with: .color(Color(red: 1.0, green: 0.82, blue: 0.18)), lineWidth: 1.4 * sc)
+    }
+
+    private func drawCuteTetBlossomBranch(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        var twig = Path()
+        twig.move(to: CGPoint(x: cx - 4 * sc, y: cy + 18 * sc))
+        twig.addQuadCurve(to: CGPoint(x: cx + 4 * sc, y: cy - 14 * sc), control: CGPoint(x: cx - 6 * sc, y: cy + 2 * sc))
+        twig.move(to: CGPoint(x: cx - 1 * sc, y: cy + 4 * sc))
+        twig.addLine(to: CGPoint(x: cx + 9 * sc, y: cy - 2 * sc))
+        context.stroke(twig, with: .color(Color(red: 0.44, green: 0.22, blue: 0.12)), style: StrokeStyle(lineWidth: 2.6 * sc, lineCap: .round))
+
+        drawMiniFivePetalBlossom(in: &context, cx: cx + 2 * sc, cy: cy - 12 * sc, r: 9.2 * sc, petal: Color(red: 1.0, green: 0.84, blue: 0.16), center: Color(red: 0.92, green: 0.36, blue: 0.08))
+        drawMiniFivePetalBlossom(in: &context, cx: cx - 5 * sc, cy: cy + 2 * sc, r: 8.0 * sc, petal: Color(red: 1.0, green: 0.54, blue: 0.72), center: Color(red: 1.0, green: 0.86, blue: 0.22))
+        drawMiniFivePetalBlossom(in: &context, cx: cx + 7 * sc, cy: cy + 6 * sc, r: 7.4 * sc, petal: Color(red: 1.0, green: 0.84, blue: 0.16), center: Color(red: 0.92, green: 0.36, blue: 0.08))
+    }
+
+    private func drawCuteBanhChung(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let box = CGRect(x: cx - 11.5 * sc, y: cy - 10.5 * sc, width: 23 * sc, height: 21 * sc)
+        context.fill(Path(roundedRect: box, cornerRadius: 4.5 * sc), with: .color(Color(red: 0.12, green: 0.62, blue: 0.28)))
+        context.stroke(Path(roundedRect: box, cornerRadius: 4.5 * sc), with: .color(Color(red: 0.07, green: 0.42, blue: 0.18)), lineWidth: 1.4 * sc)
+        // Yellow bamboo ties (lạt)
+        context.fill(Path(CGRect(x: cx - 11.5 * sc, y: cy - 4.2 * sc, width: 23 * sc, height: 2.0 * sc)), with: .color(Color(red: 1.0, green: 0.86, blue: 0.26)))
+        context.fill(Path(CGRect(x: cx - 11.5 * sc, y: cy + 2.2 * sc, width: 23 * sc, height: 2.0 * sc)), with: .color(Color(red: 1.0, green: 0.86, blue: 0.26)))
+        context.fill(Path(CGRect(x: cx - 4.5 * sc, y: cy - 10.5 * sc, width: 2.0 * sc, height: 21 * sc)), with: .color(Color(red: 1.0, green: 0.86, blue: 0.26)))
+        context.fill(Path(CGRect(x: cx + 2.5 * sc, y: cy - 10.5 * sc, width: 2.0 * sc, height: 21 * sc)), with: .color(Color(red: 1.0, green: 0.86, blue: 0.26)))
+    }
+
+    // MARK: - Mid-Autumn Illustrations
+
+    private func drawCuteMoonBunny(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Warm glowing full moon
+        context.fill(Path(ellipseIn: CGRect(x: cx - 17 * sc, y: cy - 16 * sc, width: 34 * sc, height: 34 * sc)), with: .color(Color(red: 1.0, green: 0.86, blue: 0.30)))
+        context.stroke(Path(ellipseIn: CGRect(x: cx - 17 * sc, y: cy - 16 * sc, width: 34 * sc, height: 34 * sc)), with: .color(Color(red: 0.96, green: 0.56, blue: 0.10)), lineWidth: 1.4 * sc)
+        // Cute white Jade Bunny peeking inside the moon
+        context.fill(Path(ellipseIn: CGRect(x: cx - 7 * sc, y: cy - 13 * sc, width: 5.5 * sc, height: 12 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 1.5 * sc, y: cy - 13 * sc, width: 5.5 * sc, height: 12 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5.5 * sc, y: cy - 11 * sc, width: 2.6 * sc, height: 8 * sc)), with: .color(Color(red: 1.0, green: 0.72, blue: 0.78)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 3.0 * sc, y: cy - 11 * sc, width: 2.6 * sc, height: 8 * sc)), with: .color(Color(red: 1.0, green: 0.72, blue: 0.78)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 10 * sc, y: cy - 4 * sc, width: 20 * sc, height: 16 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5 * sc, y: cy + 1 * sc, width: 2.4 * sc, height: 2.4 * sc)), with: .color(Color(red: 0.22, green: 0.16, blue: 0.18)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 2.6 * sc, y: cy + 1 * sc, width: 2.4 * sc, height: 2.4 * sc)), with: .color(Color(red: 0.22, green: 0.16, blue: 0.18)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 1.5 * sc, y: cy + 4 * sc, width: 3.0 * sc, height: 2.2 * sc)), with: .color(Color(red: 1.0, green: 0.50, blue: 0.60)))
+    }
+
+    private func drawCuteMidAutumnLantern(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let body = CGRect(x: cx - 11 * sc, y: cy - 12 * sc, width: 22 * sc, height: 22 * sc)
+        context.fill(Path(roundedRect: body, cornerRadius: 8 * sc), with: .color(Color(red: 0.98, green: 0.44, blue: 0.10)))
+        context.stroke(Path(roundedRect: body, cornerRadius: 8 * sc), with: .color(Color(red: 1.0, green: 0.86, blue: 0.26)), lineWidth: 1.5 * sc)
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5 * sc, y: cy - 6 * sc, width: 10 * sc, height: 10 * sc)), with: .color(Color(red: 1.0, green: 0.90, blue: 0.44)))
+        context.fill(Path(CGRect(x: cx - 6 * sc, y: cy - 14.5 * sc, width: 12 * sc, height: 3 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)))
+        context.fill(Path(CGRect(x: cx - 6 * sc, y: cy + 9.5 * sc, width: 12 * sc, height: 3 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)))
+        var tassel = Path()
+        tassel.move(to: CGPoint(x: cx, y: cy + 12.5 * sc))
+        tassel.addLine(to: CGPoint(x: cx, y: cy + 19 * sc))
+        context.stroke(tassel, with: .color(Color(red: 1.0, green: 0.82, blue: 0.22)), lineWidth: 2.0 * sc)
+    }
+
+    private func drawCuteStarLantern(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        context.fill(Path(ellipseIn: CGRect(x: cx - 12.5 * sc, y: cy - 12.5 * sc, width: 25 * sc, height: 25 * sc)), with: .color(Color(red: 0.94, green: 0.18, blue: 0.16)))
+        context.stroke(Path(ellipseIn: CGRect(x: cx - 12.5 * sc, y: cy - 12.5 * sc, width: 25 * sc, height: 25 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)), lineWidth: 1.6 * sc)
+        drawFiveStar(in: &context, cx: cx, cy: cy, rOuter: 10.5 * sc, rInner: 4.5 * sc, color: Color(red: 1.0, green: 0.86, blue: 0.22))
+    }
+
+    // MARK: - Ocean Illustrations
+
+    private func drawCuteOceanWhale(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Water spout on top
+        var spout = Path()
+        spout.move(to: CGPoint(x: cx - 2 * sc, y: cy - 10 * sc))
+        spout.addQuadCurve(to: CGPoint(x: cx - 9 * sc, y: cy - 18 * sc), control: CGPoint(x: cx - 4 * sc, y: cy - 18 * sc))
+        spout.move(to: CGPoint(x: cx - 2 * sc, y: cy - 10 * sc))
+        spout.addQuadCurve(to: CGPoint(x: cx + 6 * sc, y: cy - 18 * sc), control: CGPoint(x: cx + 2 * sc, y: cy - 18 * sc))
+        context.stroke(spout, with: .color(Color(red: 0.56, green: 0.92, blue: 1.0)), style: StrokeStyle(lineWidth: 2.0 * sc, lineCap: .round))
+
+        // Tail fin
+        var tail = Path()
+        tail.move(to: CGPoint(x: cx + 11 * sc, y: cy + 3 * sc))
+        tail.addLine(to: CGPoint(x: cx + 19 * sc, y: cy - 4 * sc))
+        tail.addLine(to: CGPoint(x: cx + 19 * sc, y: cy + 8 * sc))
+        tail.closeSubpath()
+        context.fill(tail, with: .color(Color(red: 0.08, green: 0.58, blue: 0.92)))
+
+        // Round cute whale body + white belly
+        context.fill(Path(ellipseIn: CGRect(x: cx - 16 * sc, y: cy - 11 * sc, width: 30 * sc, height: 22 * sc)), with: .color(Color(red: 0.12, green: 0.66, blue: 0.96)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 14 * sc, y: cy + 2 * sc, width: 20 * sc, height: 8 * sc)), with: .color(Color(red: 0.88, green: 0.97, blue: 1.0)))
+
+        // Eye & rosy cheek
+        context.fill(Path(ellipseIn: CGRect(x: cx - 10 * sc, y: cy - 3 * sc, width: 3.2 * sc, height: 3.2 * sc)), with: .color(Color(red: 0.08, green: 0.14, blue: 0.24)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 6 * sc, y: cy + 0.5 * sc, width: 5.0 * sc, height: 3.6 * sc)), with: .color(Color(red: 1.0, green: 0.58, blue: 0.68).opacity(0.85)))
+    }
+
+    private func drawCuteOceanCoral(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        var coral = Path()
+        coral.move(to: CGPoint(x: cx, y: cy + 16 * sc))
+        coral.addLine(to: CGPoint(x: cx, y: cy - 14 * sc))
+        coral.move(to: CGPoint(x: cx, y: cy + 5 * sc))
+        coral.addQuadCurve(to: CGPoint(x: cx - 11 * sc, y: cy - 6 * sc), control: CGPoint(x: cx - 9 * sc, y: cy + 4 * sc))
+        coral.move(to: CGPoint(x: cx, y: cy + 2 * sc))
+        coral.addQuadCurve(to: CGPoint(x: cx + 11 * sc, y: cy - 9 * sc), control: CGPoint(x: cx + 9 * sc, y: cy + 1 * sc))
+        context.stroke(coral, with: .color(Color(red: 1.0, green: 0.44, blue: 0.46)), style: StrokeStyle(lineWidth: 4.5 * sc, lineCap: .round))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 8 * sc, y: cy - 16 * sc, width: 5.5 * sc, height: 5.5 * sc)), with: .color(Color(red: 0.45, green: 0.92, blue: 1.0).opacity(0.85)))
+    }
+
+    private func drawCuteStarfish(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        drawFiveStar(in: &context, cx: cx, cy: cy, rOuter: 13.5 * sc, rInner: 6.2 * sc, color: Color(red: 1.0, green: 0.54, blue: 0.24))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 3.6 * sc, y: cy - 2.2 * sc, width: 2.2 * sc, height: 2.2 * sc)), with: .color(Color(red: 0.20, green: 0.12, blue: 0.10)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 1.4 * sc, y: cy - 2.2 * sc, width: 2.2 * sc, height: 2.2 * sc)), with: .color(Color(red: 0.20, green: 0.12, blue: 0.10)))
+    }
+
+    // MARK: - Space Illustrations
+
+    private func drawCuteSaturnPlanet(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Back half of ring
+        var ring = Path()
+        ring.addEllipse(in: CGRect(x: -22 * sc, y: -6 * sc, width: 44 * sc, height: 12 * sc))
+        var tr = CGAffineTransform(translationX: cx, y: cy)
+        tr = tr.rotated(by: -0.34)
+        context.stroke(ring.applying(tr), with: .color(Color(red: 0.42, green: 0.90, blue: 1.0)), lineWidth: 3.4 * sc)
+
+        // Glowing planet sphere
+        let pRect = CGRect(x: cx - 13 * sc, y: cy - 13 * sc, width: 26 * sc, height: 26 * sc)
+        context.fill(
+            Path(ellipseIn: pRect),
+            with: .linearGradient(
+                Gradient(colors: [Color(red: 0.64, green: 0.36, blue: 1.0), Color(red: 0.32, green: 0.16, blue: 0.82)]),
+                startPoint: CGPoint(x: pRect.minX, y: pRect.minY),
+                endPoint: CGPoint(x: pRect.maxX, y: pRect.maxY)
+            )
+        )
+        // Cute eyes & rosy cheeks
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5.5 * sc, y: cy - 3 * sc, width: 2.6 * sc, height: 2.6 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 2.9 * sc, y: cy - 3 * sc, width: 2.6 * sc, height: 2.6 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 8.5 * sc, y: cy + 0.5 * sc, width: 4.5 * sc, height: 3.2 * sc)), with: .color(Color(red: 1.0, green: 0.56, blue: 0.78).opacity(0.8)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 4.0 * sc, y: cy + 0.5 * sc, width: 4.5 * sc, height: 3.2 * sc)), with: .color(Color(red: 1.0, green: 0.56, blue: 0.78).opacity(0.8)))
+    }
+
+    private func drawCuteRocket(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Exhaust flame
+        var flame = Path()
+        flame.move(to: CGPoint(x: cx - 4.5 * sc, y: cy + 12 * sc))
+        flame.addLine(to: CGPoint(x: cx + 4.5 * sc, y: cy + 12 * sc))
+        flame.addLine(to: CGPoint(x: cx, y: cy + 21 * sc))
+        flame.closeSubpath()
+        context.fill(flame, with: .color(Color(red: 1.0, green: 0.62, blue: 0.14)))
+
+        // Red side fins
+        var finL = Path()
+        finL.move(to: CGPoint(x: cx - 7 * sc, y: cy + 2 * sc))
+        finL.addLine(to: CGPoint(x: cx - 14 * sc, y: cy + 13 * sc))
+        finL.addLine(to: CGPoint(x: cx - 6 * sc, y: cy + 11 * sc))
+        finL.closeSubpath()
+        context.fill(finL, with: .color(Color(red: 0.94, green: 0.22, blue: 0.28)))
+
+        var finR = Path()
+        finR.move(to: CGPoint(x: cx + 7 * sc, y: cy + 2 * sc))
+        finR.addLine(to: CGPoint(x: cx + 14 * sc, y: cy + 13 * sc))
+        finR.addLine(to: CGPoint(x: cx + 6 * sc, y: cy + 11 * sc))
+        finR.closeSubpath()
+        context.fill(finR, with: .color(Color(red: 0.94, green: 0.22, blue: 0.28)))
+
+        // White fuselage + red nose cone
+        context.fill(Path(ellipseIn: CGRect(x: cx - 8.5 * sc, y: cy - 16 * sc, width: 17 * sc, height: 29 * sc)), with: .color(.white))
+        var nose = Path()
+        nose.move(to: CGPoint(x: cx, y: cy - 20 * sc))
+        nose.addLine(to: CGPoint(x: cx - 7.2 * sc, y: cy - 8 * sc))
+        nose.addLine(to: CGPoint(x: cx + 7.2 * sc, y: cy - 8 * sc))
+        nose.closeSubpath()
+        context.fill(nose, with: .color(Color(red: 0.94, green: 0.22, blue: 0.28)))
+
+        // Cyan porthole window
+        context.fill(Path(ellipseIn: CGRect(x: cx - 4.6 * sc, y: cy - 4.5 * sc, width: 9.2 * sc, height: 9.2 * sc)), with: .color(Color(red: 0.28, green: 0.84, blue: 1.0)))
+        context.stroke(Path(ellipseIn: CGRect(x: cx - 4.6 * sc, y: cy - 4.5 * sc, width: 9.2 * sc, height: 9.2 * sc)), with: .color(Color(red: 0.24, green: 0.26, blue: 0.54)), lineWidth: 1.4 * sc)
+    }
+
+    private func drawCuteSmilingStar(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        drawFiveStar(in: &context, cx: cx, cy: cy, rOuter: 13.5 * sc, rInner: 6.2 * sc, color: Color(red: 1.0, green: 0.86, blue: 0.22))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 3.6 * sc, y: cy - 2.0 * sc, width: 2.2 * sc, height: 2.2 * sc)), with: .color(Color(red: 0.20, green: 0.14, blue: 0.10)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 1.4 * sc, y: cy - 2.0 * sc, width: 2.2 * sc, height: 2.2 * sc)), with: .color(Color(red: 0.20, green: 0.14, blue: 0.10)))
+    }
+
+    // MARK: - Superhero Illustrations
+
+    private func drawHeroShield(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let rings: [(Double, Color)] = [
+            (15.5, Color(red: 0.90, green: 0.14, blue: 0.20)),
+            (11.8, Color.white),
+            (8.6,  Color(red: 0.08, green: 0.36, blue: 0.92))
+        ]
+        for (r, col) in rings {
+            context.fill(Path(ellipseIn: CGRect(x: cx - r * sc, y: cy - r * sc, width: r * 2 * sc, height: r * 2 * sc)), with: .color(col))
+        }
+        context.stroke(Path(ellipseIn: CGRect(x: cx - 15.5 * sc, y: cy - 15.5 * sc, width: 31 * sc, height: 31 * sc)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.20)), lineWidth: 1.6 * sc)
+        drawFiveStar(in: &context, cx: cx, cy: cy, rOuter: 6.8 * sc, rInner: 2.9 * sc, color: Color(red: 1.0, green: 0.88, blue: 0.24))
+    }
+
+    private func drawHeroLightningCrest(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        drawMiniBolt(in: &context, cx: cx + 1.0, cy: cy + 1.0, s: 32.0 * sc, fill: Color(red: 0.08, green: 0.36, blue: 0.92))
+        drawMiniBolt(in: &context, cx: cx, cy: cy, s: 28.0 * sc, fill: Color(red: 1.0, green: 0.85, blue: 0.18))
+    }
+
+    private func drawHeroStarMedal(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let r = 12.0 * sc
+        context.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)), with: .color(Color(red: 0.08, green: 0.38, blue: 0.92)))
+        context.stroke(Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)), with: .color(Color(red: 1.0, green: 0.84, blue: 0.20)), lineWidth: 1.8 * sc)
+        drawFiveStar(in: &context, cx: cx, cy: cy, rOuter: 7.8 * sc, rInner: 3.4 * sc, color: Color(red: 1.0, green: 0.86, blue: 0.20))
+    }
+
+    // MARK: - Dinosaur Illustrations
+
+    private func drawCuteBabyDino(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        // Cute orange dino head spikes along top-right back
+        for (sx, sy) in [(-4.0, -14.0), (4.0, -13.0), (11.0, -8.0)] {
+            var sp = Path()
+            sp.move(to: CGPoint(x: cx + (sx - 3.5) * sc, y: cy + (sy + 4) * sc))
+            sp.addLine(to: CGPoint(x: cx + sx * sc, y: cy + (sy - 4.5) * sc))
+            sp.addLine(to: CGPoint(x: cx + (sx + 4.5) * sc, y: cy + (sy + 4) * sc))
+            sp.closeSubpath()
+            context.fill(sp, with: .color(Color(red: 0.96, green: 0.62, blue: 0.12)))
+        }
+        // Round cute baby dino head + snout
+        context.fill(Path(ellipseIn: CGRect(x: cx - 15 * sc, y: cy - 11 * sc, width: 28 * sc, height: 22 * sc)), with: .color(Color(red: 0.18, green: 0.72, blue: 0.34)))
+        // Cream belly/jaw highlight
+        context.fill(Path(ellipseIn: CGRect(x: cx - 13 * sc, y: cy + 2 * sc, width: 20 * sc, height: 8 * sc)), with: .color(Color(red: 0.88, green: 0.98, blue: 0.68)))
+        // Big cute eye + sparkle + rosy cheek
+        context.fill(Path(ellipseIn: CGRect(x: cx - 8 * sc, y: cy - 5 * sc, width: 5.5 * sc, height: 5.5 * sc)), with: .color(Color(red: 0.10, green: 0.16, blue: 0.12)))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 6.8 * sc, y: cy - 4.2 * sc, width: 2.0 * sc, height: 2.0 * sc)), with: .color(.white))
+        context.fill(Path(ellipseIn: CGRect(x: cx - 2 * sc, y: cy + 0.5 * sc, width: 5.2 * sc, height: 3.6 * sc)), with: .color(Color(red: 1.0, green: 0.56, blue: 0.52).opacity(0.85)))
+    }
+
+    private func drawCuteJungleCluster(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let leaves: [(Double, Double, Double, Color)] = [
+            (-5, 2, -0.55, Color(red: 0.10, green: 0.56, blue: 0.24)),
+            (5, 3, 0.55, Color(red: 0.14, green: 0.64, blue: 0.28)),
+            (0, -5, 0.0, Color(red: 0.32, green: 0.78, blue: 0.24))
+        ]
+        for (ox, oy, ang, col) in leaves {
+            var ctx = context
+            ctx.translateBy(x: cx + ox * sc, y: cy + oy * sc)
+            ctx.rotate(by: Angle(radians: ang))
+            ctx.fill(Path(ellipseIn: CGRect(x: -6 * sc, y: -13 * sc, width: 12 * sc, height: 26 * sc)), with: .color(col))
+        }
+    }
+
+    private func drawCuteDinoEgg(in context: inout GraphicsContext, cx: Double, cy: Double, sc: Double) {
+        let egg = CGRect(x: cx - 10 * sc, y: cy - 12 * sc, width: 20 * sc, height: 24 * sc)
+        context.fill(Path(ellipseIn: egg), with: .color(Color(red: 1.0, green: 0.94, blue: 0.78)))
+        context.stroke(Path(ellipseIn: egg), with: .color(Color(red: 0.14, green: 0.62, blue: 0.28)), lineWidth: 1.5 * sc)
+        // Cute green dino spots
+        context.fill(Path(ellipseIn: CGRect(x: cx - 5.5 * sc, y: cy - 5 * sc, width: 5.2 * sc, height: 5.2 * sc)), with: .color(Color(red: 0.22, green: 0.74, blue: 0.34)))
+        context.fill(Path(ellipseIn: CGRect(x: cx + 1.5 * sc, y: cy + 2 * sc, width: 4.5 * sc, height: 4.5 * sc)), with: .color(Color(red: 0.96, green: 0.66, blue: 0.14)))
+    }
+
+    // MARK: - Shared Vector Primitives
+
+    private func drawMiniFivePetalBlossom(in context: inout GraphicsContext, cx: Double, cy: Double, r: Double, petal: Color, center: Color) {
+        let pr = r * 0.44
+        for i in 0..<5 {
+            let a = (Double(i) / 5.0) * .pi * 2.0 - .pi / 2.0
+            let px = cx + cos(a) * r * 0.56
+            let py = cy + sin(a) * r * 0.56
+            context.fill(Path(ellipseIn: CGRect(x: px - pr, y: py - pr, width: pr * 2, height: pr * 2)), with: .color(petal))
+        }
+        let cr = r * 0.30
+        context.fill(Path(ellipseIn: CGRect(x: cx - cr, y: cy - cr, width: cr * 2, height: cr * 2)), with: .color(center))
+    }
+
+    private func drawFiveStar(in context: inout GraphicsContext, cx: Double, cy: Double, rOuter: Double, rInner: Double, color: Color) {
+        var p = Path()
+        for i in 0..<10 {
+            let a = Double(i) * (.pi / 5.0) - .pi / 2.0
+            let r = (i % 2 == 0) ? rOuter : rInner
+            let pt = CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        context.fill(p, with: .color(color))
+    }
+
+    private func drawFourStar(in context: inout GraphicsContext, cx: Double, cy: Double, r: Double, color: Color) {
+        var p = Path()
+        let inner = r * 0.30
+        for i in 0..<8 {
+            let a = Double(i) * (.pi / 4.0)
+            let rad = (i % 2 == 0) ? r : inner
+            let pt = CGPoint(x: cx + cos(a) * rad, y: cy + sin(a) * rad)
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        context.fill(p, with: .color(color))
+    }
+
+    private func drawMiniBolt(in context: inout GraphicsContext, cx: Double, cy: Double, s: Double, fill: Color) {
+        var p = Path()
+        p.move(to: CGPoint(x: cx + s * 0.14, y: cy - s * 0.54))
+        p.addLine(to: CGPoint(x: cx - s * 0.34, y: cy + s * 0.06))
+        p.addLine(to: CGPoint(x: cx - s * 0.02, y: cy + s * 0.06))
+        p.addLine(to: CGPoint(x: cx - s * 0.18, y: cy + s * 0.54))
+        p.addLine(to: CGPoint(x: cx + s * 0.34, y: cy - s * 0.08))
+        p.addLine(to: CGPoint(x: cx + s * 0.04, y: cy - s * 0.08))
+        p.closeSubpath()
+        context.fill(p, with: .color(fill))
     }
 }
 
-// MARK: - Themed In-App Brand Logo (Transforms Instantly with All 8 Themes)
+// MARK: - Enlarged Themed In-App Brand Logo (Crisp Larger Avatar & "Bắp Bơ TV" Wordmark)
 
 struct KidsTubeBrandMark: View {
     let compact: Bool
     var theme: FestiveTheme = .classic
 
     var body: some View {
-        let avatarSize: CGFloat = compact ? 34 : 38
+        let avatarSize: CGFloat = compact ? 38 : 44
         HStack(spacing: compact ? 0 : 7) {
             ZStack {
                 Image("BapBoAvatar")
@@ -489,7 +933,7 @@ struct KidsTubeBrandMark: View {
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
-                                lineWidth: theme == .classic ? 1.8 : 2.2
+                                lineWidth: theme == .classic ? 2.0 : 2.4
                             )
                     )
                     .shadow(color: theme.accentColor.opacity(0.26), radius: 4, y: 2)
@@ -501,14 +945,15 @@ struct KidsTubeBrandMark: View {
                 Image("BapBoWordmark")
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 29)
-                    .shadow(color: Color.black.opacity(0.14), radius: 2, y: 1)
+                    .frame(height: 36)
+                    .shadow(color: Color.black.opacity(0.16), radius: 2, y: 1)
             }
         }
     }
 
     @ViewBuilder
     private var themeLogoOrnament: some View {
+        let off: CGFloat = compact ? 14 : 16
         switch theme {
         case .classic:
             EmptyView()
@@ -535,10 +980,10 @@ struct KidsTubeBrandMark: View {
             }
             .frame(width: 16, height: 14)
             .rotationEffect(.degrees(-18))
-            .offset(x: -11, y: -14)
+            .offset(x: -(off - 2), y: -off)
 
         case .tet:
-            miniLogoBadge(fill: Color(red: 0.90, green: 0.14, blue: 0.14), rim: Color(red: 1.0, green: 0.86, blue: 0.22)) {
+            miniLogoBadge(fill: Color(red: 0.90, green: 0.14, blue: 0.14), rim: Color(red: 1.0, green: 0.86, blue: 0.22), offset: off) {
                 ZStack {
                     ForEach(0..<5, id: \.self) { i in
                         Circle()
@@ -554,35 +999,35 @@ struct KidsTubeBrandMark: View {
             }
 
         case .midAutumn:
-            miniLogoBadge(fill: Color(red: 0.18, green: 0.15, blue: 0.46), rim: Color(red: 1.0, green: 0.85, blue: 0.28)) {
+            miniLogoBadge(fill: Color(red: 0.18, green: 0.15, blue: 0.46), rim: Color(red: 1.0, green: 0.85, blue: 0.28), offset: off) {
                 Image(systemName: "moon.fill")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.30))
             }
 
         case .ocean:
-            miniLogoBadge(fill: Color(red: 0.04, green: 0.66, blue: 0.84), rim: Color.white) {
+            miniLogoBadge(fill: Color(red: 0.04, green: 0.66, blue: 0.84), rim: Color.white, offset: off) {
                 Image(systemName: "drop.fill")
                     .font(.system(size: 8.0, weight: .bold))
                     .foregroundStyle(.white)
             }
 
         case .space:
-            miniLogoBadge(fill: Color(red: 0.20, green: 0.12, blue: 0.56), rim: Color(red: 0.44, green: 0.88, blue: 1.0)) {
+            miniLogoBadge(fill: Color(red: 0.20, green: 0.12, blue: 0.56), rim: Color(red: 0.44, green: 0.88, blue: 1.0), offset: off) {
                 Image(systemName: "sparkle")
                     .font(.system(size: 9.0, weight: .black))
                     .foregroundStyle(Color(red: 0.54, green: 0.92, blue: 1.0))
             }
 
         case .superhero:
-            miniLogoBadge(fill: Color(red: 0.07, green: 0.36, blue: 0.92), rim: Color(red: 1.0, green: 0.84, blue: 0.20)) {
+            miniLogoBadge(fill: Color(red: 0.07, green: 0.36, blue: 0.92), rim: Color(red: 1.0, green: 0.84, blue: 0.20), offset: off) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 8.5, weight: .black))
                     .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.20))
             }
 
         case .dinosaur:
-            miniLogoBadge(fill: Color(red: 0.09, green: 0.56, blue: 0.26), rim: Color(red: 0.96, green: 0.82, blue: 0.24)) {
+            miniLogoBadge(fill: Color(red: 0.09, green: 0.56, blue: 0.26), rim: Color(red: 0.96, green: 0.82, blue: 0.24), offset: off) {
                 Image(systemName: "pawprint.fill")
                     .font(.system(size: 8.0, weight: .bold))
                     .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.28))
@@ -590,16 +1035,16 @@ struct KidsTubeBrandMark: View {
         }
     }
 
-    private func miniLogoBadge<Content: View>(fill: Color, rim: Color, @ViewBuilder content: () -> Content) -> some View {
+    private func miniLogoBadge<Content: View>(fill: Color, rim: Color, offset: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         ZStack {
             Circle()
                 .fill(fill)
-                .frame(width: 15, height: 15)
+                .frame(width: 16, height: 16)
                 .overlay(Circle().stroke(rim, lineWidth: 1.2))
             content()
         }
         .shadow(color: Color.black.opacity(0.28), radius: 2.5, y: 1)
-        .offset(x: 13, y: -13)
+        .offset(x: offset, y: -offset)
     }
 }
 
@@ -784,200 +1229,6 @@ struct FestiveBackdropAtmosphere: View {
             Path(ellipseIn: CGRect(x: x - 2.2, y: y - 2.2, width: 4.4, height: 4.4)),
             with: .color(Color(red: 0.96, green: 0.56, blue: 0.10).opacity(alpha))
         )
-    }
-}
-
-// MARK: - Festive Header Garland Trim (Crisp Thematic Accent Line)
-
-struct FestiveHeaderGarland: View {
-    let theme: FestiveTheme
-
-    var body: some View {
-        if theme != .classic {
-            Canvas { context, size in
-                let w = Double(size.width)
-                let h = Double(size.height)
-
-                switch theme {
-                case .classic:
-                    break
-
-                case .christmas:
-                    var cord = Path()
-                    let segments = max(4, Int(w / 72))
-                    let segW = w / Double(segments)
-                    cord.move(to: CGPoint(x: 0, y: 2))
-                    for i in 0..<segments {
-                        let x0 = Double(i) * segW
-                        let x1 = x0 + segW
-                        cord.addQuadCurve(to: CGPoint(x: x1, y: 2), control: CGPoint(x: (x0 + x1) * 0.5, y: h - 3))
-                    }
-                    context.stroke(cord, with: .color(Color(red: 0.14, green: 0.56, blue: 0.30).opacity(0.60)), lineWidth: 1.2)
-
-                    let bulbColors: [Color] = [
-                        Color(red: 1.0, green: 0.26, blue: 0.28),
-                        Color(red: 1.0, green: 0.82, blue: 0.20),
-                        Color(red: 0.22, green: 0.84, blue: 0.44),
-                        Color(red: 0.32, green: 0.82, blue: 1.0)
-                    ]
-                    for i in 0..<segments {
-                        let cx = (Double(i) + 0.5) * segW
-                        let cy = h * 0.56
-                        let col = bulbColors[i % bulbColors.count]
-                        context.fill(Path(ellipseIn: CGRect(x: cx - 5.2, y: cy - 5.2, width: 10.4, height: 10.4)), with: .color(col.opacity(0.22)))
-                        context.fill(Path(ellipseIn: CGRect(x: cx - 2.5, y: cy - 2.5, width: 5.0, height: 5.0)), with: .color(col))
-                    }
-
-                case .tet:
-                    var line = Path()
-                    line.move(to: CGPoint(x: 0, y: 1.5))
-                    line.addLine(to: CGPoint(x: w, y: 1.5))
-                    context.stroke(
-                        line,
-                        with: .linearGradient(
-                            Gradient(colors: [Color(red: 0.98, green: 0.78, blue: 0.16), Color(red: 0.90, green: 0.16, blue: 0.16), Color(red: 0.98, green: 0.78, blue: 0.16)]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        ),
-                        lineWidth: 2.0
-                    )
-                    let count = max(5, Int(w / 68))
-                    let step = w / Double(count)
-                    for i in 0..<count {
-                        let cx = (Double(i) + 0.5) * step
-                        let isGold = (i % 2 == 0)
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: cx - 2.6, y: 5.0, width: 5.2, height: 5.2)),
-                            with: .color(isGold ? Color(red: 1.0, green: 0.82, blue: 0.18) : Color(red: 1.0, green: 0.46, blue: 0.66))
-                        )
-                    }
-
-                case .midAutumn:
-                    var ribbon = Path()
-                    ribbon.move(to: CGPoint(x: 0, y: 2))
-                    ribbon.addLine(to: CGPoint(x: w, y: 2))
-                    context.stroke(ribbon, with: .color(Color(red: 0.98, green: 0.76, blue: 0.22).opacity(0.65)), lineWidth: 1.4)
-
-                    let count = max(4, Int(w / 82))
-                    let step = w / Double(count)
-                    for i in 0..<count {
-                        let cx = (Double(i) + 0.5) * step
-                        let lantern = CGRect(x: cx - 3.6, y: 3.5, width: 7.2, height: 7.2)
-                        let col = (i % 2 == 0) ? Color(red: 0.98, green: 0.34, blue: 0.12) : Color(red: 1.0, green: 0.72, blue: 0.14)
-                        context.fill(Path(ellipseIn: lantern), with: .color(col))
-                    }
-
-                case .ocean:
-                    var wave = Path()
-                    wave.move(to: CGPoint(x: 0, y: h * 0.5))
-                    var x = 0.0
-                    while x <= w {
-                        let y = h * 0.5 + sin(x * 0.085) * 3.0
-                        wave.addLine(to: CGPoint(x: x, y: y))
-                        x += 8.0
-                    }
-                    context.stroke(
-                        wave,
-                        with: .linearGradient(
-                            Gradient(colors: [Color.cyan, Color(red: 0.06, green: 0.54, blue: 0.92), Color.teal]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        ),
-                        lineWidth: 1.7
-                    )
-
-                case .space:
-                    var line = Path()
-                    line.move(to: CGPoint(x: 0, y: h * 0.45))
-                    line.addLine(to: CGPoint(x: w, y: h * 0.45))
-                    context.stroke(
-                        line,
-                        with: .linearGradient(
-                            Gradient(colors: [Color.clear, Color(red: 0.56, green: 0.36, blue: 0.98).opacity(0.70), Color(red: 0.24, green: 0.82, blue: 1.0).opacity(0.75), Color.clear]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        ),
-                        lineWidth: 1.6
-                    )
-                    let count = max(5, Int(w / 62))
-                    for i in 0..<count {
-                        let cx = (Double(i) + 0.5) * (w / Double(count))
-                        let r: Double = (i % 2 == 0) ? 2.5 : 1.7
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: cx - r, y: h * 0.45 - r, width: r * 2, height: r * 2)),
-                            with: .color(i % 2 == 0 ? Color(red: 0.44, green: 0.88, blue: 1.0) : Color.white)
-                        )
-                    }
-
-                case .superhero:
-                    var stripe = Path()
-                    stripe.move(to: CGPoint(x: 0, y: 2))
-                    stripe.addLine(to: CGPoint(x: w, y: 2))
-                    context.stroke(
-                        stripe,
-                        with: .linearGradient(
-                            Gradient(colors: [Color(red: 0.08, green: 0.42, blue: 0.96), Color(red: 1.0, green: 0.82, blue: 0.16), Color(red: 0.92, green: 0.14, blue: 0.22)]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        ),
-                        lineWidth: 2.2
-                    )
-                    let count = max(4, Int(w / 78))
-                    let step = w / Double(count)
-                    for i in 0..<count {
-                        let cx = (Double(i) + 0.5) * step
-                        var bolt = Path()
-                        bolt.move(to: CGPoint(x: cx + 1.4, y: 3.5))
-                        bolt.addLine(to: CGPoint(x: cx - 2.6, y: 8.2))
-                        bolt.addLine(to: CGPoint(x: cx + 0.2, y: 8.2))
-                        bolt.addLine(to: CGPoint(x: cx - 1.4, y: 12.2))
-                        bolt.addLine(to: CGPoint(x: cx + 2.8, y: 7.2))
-                        bolt.addLine(to: CGPoint(x: cx + 0.1, y: 7.2))
-                        bolt.closeSubpath()
-                        context.fill(bolt, with: .color(Color(red: 1.0, green: 0.84, blue: 0.18)))
-                    }
-
-                case .dinosaur:
-                    // Lush emerald jungle vine wave with tiny leaves & amber buds
-                    var vine = Path()
-                    vine.move(to: CGPoint(x: 0, y: h * 0.48))
-                    var x = 0.0
-                    while x <= w {
-                        let y = h * 0.48 + sin(x * 0.075) * 2.8
-                        vine.addLine(to: CGPoint(x: x, y: y))
-                        x += 8.0
-                    }
-                    context.stroke(
-                        vine,
-                        with: .linearGradient(
-                            Gradient(colors: [Color(red: 0.09, green: 0.56, blue: 0.26), Color(red: 0.44, green: 0.74, blue: 0.14), Color(red: 0.94, green: 0.64, blue: 0.08)]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        ),
-                        lineWidth: 1.8
-                    )
-                    let count = max(5, Int(w / 66))
-                    let step = w / Double(count)
-                    for i in 0..<count {
-                        let cx = (Double(i) + 0.5) * step
-                        let cy = h * 0.50 + sin(cx * 0.075) * 2.8
-                        let isLeaf = (i % 2 == 0)
-                        if isLeaf {
-                            var leaf = Path()
-                            leaf.addEllipse(in: CGRect(x: cx - 3.6, y: cy - 2.0, width: 7.2, height: 4.0))
-                            context.fill(leaf, with: .color(Color(red: 0.18, green: 0.72, blue: 0.30)))
-                        } else {
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: cx - 2.2, y: cy - 2.2, width: 4.4, height: 4.4)),
-                                with: .color(Color(red: 0.98, green: 0.72, blue: 0.14))
-                            )
-                        }
-                    }
-                }
-            }
-            .frame(height: 13)
-            .allowsHitTesting(false)
-        }
     }
 }
 

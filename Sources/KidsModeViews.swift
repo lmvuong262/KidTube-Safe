@@ -410,7 +410,7 @@ struct KidsTubeRootView: View {
     // MARK: - Minimal Icon-Forward Top Header
 
     private func compactTopHeader(usePadSplit: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: usePadSplit ? 8 : 6) {
             if usePadSplit && isPadSidebarCollapsed {
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -489,7 +489,7 @@ struct KidsTubeRootView: View {
                     Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(showSearchBar ? .white : .primary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .background(showSearchBar ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(Circle())
                 }
@@ -504,7 +504,7 @@ struct KidsTubeRootView: View {
                     Image(systemName: store.festiveTheme.iconName)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .background(
                             LinearGradient(
                                 colors: store.festiveTheme.previewGradientColors,
@@ -530,7 +530,7 @@ struct KidsTubeRootView: View {
                             .foregroundStyle(.primary)
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: 32, height: 32)
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(Circle())
             }
@@ -545,7 +545,7 @@ struct KidsTubeRootView: View {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(activeAccent)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .background(activeAccent.opacity(0.14))
                             .clipShape(Circle())
 
@@ -560,14 +560,11 @@ struct KidsTubeRootView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, isCompactHeight ? 6 : 8)
         .background(.ultraThinMaterial)
         .overlay(
-            VStack(spacing: 0) {
-                Divider().opacity(0.28)
-                FestiveHeaderGarland(theme: store.festiveTheme)
-            },
+            Divider().opacity(0.18),
             alignment: .bottom
         )
     }
@@ -779,7 +776,7 @@ struct KidsTubeRootView: View {
                 if items.isEmpty {
                     emptySearchOrFeedView
                 } else {
-                    LazyVGrid(columns: cols, alignment: .center, spacing: 14) {
+                    LazyVGrid(columns: cols, alignment: .center, spacing: 22) {
                         ForEach(items) { vid in
                             KidsVideoCard(
                                 video: vid,
@@ -793,7 +790,8 @@ struct KidsTubeRootView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
+                    .padding(.top, store.festiveTheme == .classic ? 2 : 8)
                     .padding(.bottom, bottomInset)
                 }
             }
@@ -958,7 +956,7 @@ struct KidsTubeRootView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 80)
                 } else {
-                    LazyVGrid(columns: cols, spacing: 14) {
+                    LazyVGrid(columns: cols, spacing: 22) {
                         ForEach(items) { vid in
                             KidsVideoCard(
                                 video: vid,
@@ -972,8 +970,8 @@ struct KidsTubeRootView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 16)
+                    .padding(.top, store.festiveTheme == .classic ? 12 : 18)
                     .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
@@ -1191,7 +1189,7 @@ struct KidsTubeRootView: View {
         } else {
             count = 1
         }
-        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
+        return Array(repeating: GridItem(.flexible(), spacing: 20, alignment: .top), count: count)
     }
 
     private func formatClock(_ totalSeconds: Int) -> String {
