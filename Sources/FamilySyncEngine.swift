@@ -189,6 +189,18 @@ enum FamilySyncCrypto {
         }
         return decoded
     }
+
+    static func encryptAsync(_ payload: FamilyBackupPayload, familyKey: String) async -> String? {
+        await Task.detached(priority: .utility) {
+            FamilySyncCrypto.encrypt(payload, familyKey: familyKey)
+        }.value
+    }
+
+    static func decryptAsync(_ base64: String, familyKey: String) async -> FamilyBackupPayload? {
+        await Task.detached(priority: .utility) {
+            FamilySyncCrypto.decrypt(base64, familyKey: familyKey)
+        }.value
+    }
 }
 
 // MARK: - Keychain Persistent Sync Config Vault
@@ -657,10 +669,10 @@ final class FamilySyncCoordinator: ObservableObject {
         pushDebounceTask?.cancel()
         // Settings changes sync fast (0.5s); routine activity ticks batch gently (1.6s)
         let delayNs: UInt64 = isSettingsChange ? 500_000_000 : 1_600_000_000
-        pushDebounceTask = Task {
+        pushDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled else { return }
-            await self.broadcastAndPushCurrentState(reason: isSettingsChange ? "cài đặt & kênh" : "tiến độ xem")
+            await self?.broadcastAndPushCurrentState(reason: isSettingsChange ? "cài đặt & kênh" : "tiến độ xem")
         }
     }
 
@@ -773,10 +785,10 @@ final class FamilySyncCoordinator: ObservableObject {
 
     private func startCloudPollingLoop() {
         cloudPollTask?.cancel()
-        cloudPollTask = Task {
+        cloudPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000) // Lightweight check every 15s while active
-                guard !Task.isCancelled, self.isAppActive, self.config.isCloudConfigured else { continue }
+                guard !Task.isCancelled, let self = self, self.isAppActive, self.config.isCloudConfigured else { continue }
                 await self.syncWithCloud(pushIfNewer: false)
             }
         }
@@ -841,7 +853,8 @@ final class FamilySyncCoordinator: ObservableObject {
 
     private func broadcastStateToWiFiPeers(targetPeer: MCPeerID? = nil) async {
         guard config.autoSyncEnabled, let snap = provideCurrentSnapshot?() else { return }
-        guard let encrypted = FamilySyncCrypto.encrypt(snap.payload, familyKey: config.normalizedKey) else { return }
+        let key = config.normalizedKey
+        guard let encrypted = await FamilySyncCrypto.encryptAsync(snap.payload, familyKey: key) else { return }
         let msg = MeshWireMessage(
             kind: .fullState,
             roomId: currentRoomId,
@@ -911,23 +924,27 @@ final class FamilySyncCoordinator: ObservableObject {
             Task { await self.broadcastStateToWiFiPeers(targetPeer: peer) }
 
         case .fullState:
-            guard let enc = msg.encryptedPayload,
-                  let decoded = FamilySyncCrypto.decrypt(enc, familyKey: config.normalizedKey) else {
-                healthState = .warning(message: "Khác Mã Gia Đình với máy Wi-Fi")
-                appendLog("Không giải mã được gói Wi-Fi (sai Mã Gia Đình)", isError: true)
-                return
-            }
-            let didChange = onReceiveRemotePayload?(decoded, msg.originDeviceName, "Wi-Fi") ?? false
-            lastSyncedAt = Date()
-            lastSyncedSource = "Wi-Fi"
-            lastRemoteDeviceName = msg.originDeviceName
-            let src = config.isCloudConfigured ? "Wi-Fi + Cloud" : "Wi-Fi (\(max(1, connectedWiFiPeers.count)))"
-            healthState = .synced(source: src)
-            if didChange {
-                appendLog("Nhận cập nhật từ \(msg.originDeviceName) (Wi-Fi)")
-                // If local also has Cloud configured, relay merged state up to Cloud
-                if config.isCloudConfigured {
-                    Task { await self.pushCurrentToCloud(reason: "đồng bộ chéo") }
+            guard let enc = msg.encryptedPayload else { return }
+            let key = config.normalizedKey
+            let senderName = msg.originDeviceName
+            Task { [weak self] in
+                guard let self = self else { return }
+                guard let decoded = await FamilySyncCrypto.decryptAsync(enc, familyKey: key) else {
+                    self.healthState = .warning(message: "Khác Mã Gia Đình với máy Wi-Fi")
+                    self.appendLog("Không giải mã được gói Wi-Fi (sai Mã Gia Đình)", isError: true)
+                    return
+                }
+                let didChange = self.onReceiveRemotePayload?(decoded, senderName, "Wi-Fi") ?? false
+                self.lastSyncedAt = Date()
+                self.lastSyncedSource = "Wi-Fi"
+                self.lastRemoteDeviceName = senderName
+                let src = self.config.isCloudConfigured ? "Wi-Fi + Cloud" : "Wi-Fi (\(max(1, self.connectedWiFiPeers.count)))"
+                self.healthState = .synced(source: src)
+                if didChange {
+                    self.appendLog("Nhận cập nhật từ \(senderName) (Wi-Fi)")
+                    if self.config.isCloudConfigured {
+                        await self.pushCurrentToCloud(reason: "đồng bộ chéo")
+                    }
                 }
             }
         }
@@ -940,7 +957,7 @@ final class FamilySyncCoordinator: ObservableObject {
             if let remote = remote {
                 let fp = "\(remote.revision)_\(Int(remote.updatedAt.timeIntervalSince1970))_\(remote.originDeviceId)"
                 if remote.originDeviceId != localDeviceId && fp != lastAppliedCloudFingerprint {
-                    if let decoded = FamilySyncCrypto.decrypt(remote.encryptedPayload, familyKey: config.normalizedKey) {
+                    if let decoded = await FamilySyncCrypto.decryptAsync(remote.encryptedPayload, familyKey: config.normalizedKey) {
                         lastAppliedCloudFingerprint = fp
                         let remoteSettingsRev = decoded.settingsRevision ?? decoded.syncRevision ?? 0
                         let didChange = onReceiveRemotePayload?(decoded, remote.originDeviceName, "Cloud") ?? false
@@ -987,7 +1004,8 @@ final class FamilySyncCoordinator: ObservableObject {
 
     private func pushCurrentToCloud(reason: String) async {
         guard config.isCloudConfigured, let snap = provideCurrentSnapshot?() else { return }
-        guard let encrypted = FamilySyncCrypto.encrypt(snap.payload, familyKey: config.normalizedKey) else { return }
+        let key = config.normalizedKey
+        guard let encrypted = await FamilySyncCrypto.encryptAsync(snap.payload, familyKey: key) else { return }
         let env = FamilySyncWireEnvelope(
             roomId: currentRoomId,
             revision: snap.combinedRevision,

@@ -14,7 +14,6 @@ struct ParentAuthGateSheet: View {
     @State private var lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
     @State private var errorMessage: String? = nil
 
-    private let lockoutTicker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationView {
@@ -105,8 +104,10 @@ struct ParentAuthGateSheet: View {
                 .padding(24)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .onReceive(lockoutTicker) { _ in
-                if lockoutSeconds > 0 {
+            .task(id: lockoutSeconds > 0) {
+                while lockoutSeconds > 0 && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { break }
                     lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
                 }
             }
@@ -1791,8 +1792,8 @@ private struct ParentVideosManagerView: View {
 
                 // 2. Status Filter Pills
                 HStack(spacing: 8) {
-                    let approvedCnt = store.videos.filter { $0.status == .approved }.count
-                    let blockedCnt = store.videos.filter { $0.status == .blocked }.count
+                    let approvedCnt = store.approvedStatusCount
+                    let blockedCnt = store.blockedStatusCount
                     statusPill(.pending, label: "\(store.language == .vi ? "Chờ" : "Queue") (\(store.pendingVideos.count))")
                     statusPill(.approved, label: "\(store.language == .vi ? "Duyệt" : "OK") (\(approvedCnt))")
                     statusPill(.blocked, label: "\(store.language == .vi ? "Chặn" : "Block") (\(blockedCnt))")
@@ -2620,15 +2621,6 @@ private struct ParentThemesAndSettingsView: View {
                         Label(store.language == .vi ? "Chủ đề & Khung video (8)" : "Themes & Video Frames (8)", systemImage: "paintpalette.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.heavy))
                         Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { store.themeEffectsEnabled },
-                            set: { v in
-                                store.themeEffectsEnabled = v
-                                store.saveToDisk()
-                            }
-                        ))
-                        .labelsHidden()
-                        .tint(accent)
                     }
 
                     LazyVGrid(columns: themeColumns, spacing: 10) {
@@ -2691,6 +2683,47 @@ private struct ParentThemesAndSettingsView: View {
                             .buttonStyle(.plain)
                         }
                     }
+
+                    VStack(spacing: 9) {
+                        Toggle(isOn: Binding(
+                            get: { store.themeEffectsEnabled },
+                            set: { v in
+                                store.themeEffectsEnabled = v
+                                store.saveToDisk()
+                            }
+                        )) {
+                            Label(
+                                store.language == .vi ? "Hiệu ứng nền rơi" : "Background Effects",
+                                systemImage: "sparkles"
+                            )
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                        }
+                        .tint(accent)
+
+                        Divider()
+
+                        Toggle(isOn: Binding(
+                            get: { store.frameCharactersEnabled },
+                            set: { v in
+                                HapticFeedback.selectionChanged()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    store.frameCharactersEnabled = v
+                                }
+                                store.saveToDisk()
+                            }
+                        )) {
+                            Label(
+                                store.language == .vi ? "Nhân vật góc khung video" : "Frame Corner Characters",
+                                systemImage: "face.smiling.fill"
+                            )
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                        }
+                        .tint(accent)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
 
                     HStack(spacing: 8) {
                         ForEach(AppThemeMode.allCases, id: \.self) { mode in

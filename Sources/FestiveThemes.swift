@@ -80,6 +80,21 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Luminous, high-contrast foreground tint for icons, active labels, and lock buttons in Dark Mode
+    func readableAccentColor(for scheme: ColorScheme) -> Color {
+        guard scheme == .dark else { return accentColor }
+        switch self {
+        case .classic: return Color(red: 1.0, green: 0.36, blue: 0.38)
+        case .christmas: return Color(red: 1.0, green: 0.38, blue: 0.44)
+        case .tet: return Color(red: 1.0, green: 0.42, blue: 0.34)
+        case .midAutumn: return Color(red: 1.0, green: 0.70, blue: 0.24)
+        case .ocean: return Color(red: 0.24, green: 0.84, blue: 1.0)
+        case .space: return Color(red: 0.72, green: 0.56, blue: 1.0)
+        case .superhero: return Color(red: 0.38, green: 0.68, blue: 1.0)
+        case .dinosaur: return Color(red: 0.32, green: 0.88, blue: 0.52)
+        }
+    }
+
     var secondaryColor: Color {
         switch self {
         case .classic: return Color(red: 0.15, green: 0.45, blue: 0.96)
@@ -266,10 +281,11 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 struct FestiveVideoCardFrameOverlay: View {
     let theme: FestiveTheme
     var cornerRadius: CGFloat = 19
+    var showCornerCharacters: Bool = true
     @Environment(\.colorScheme) private var colorScheme
 
-    /// Outward bleed so cute corner illustrations peek naturally beyond the frame border without clipping.
-    private let bleed: CGFloat = 18
+    /// Outward bleed only when corner characters are enabled; small 2pt pad otherwise so stroke never clips.
+    private var bleed: CGFloat { showCornerCharacters ? 18 : 2 }
 
     var body: some View {
         if theme == .classic {
@@ -290,8 +306,10 @@ struct FestiveVideoCardFrameOverlay: View {
                 let thumbBottomY = b + 9.0 + thumbH
 
                 drawDoublePictureFrame(in: &context, rect: cardRect, radius: cr)
-                drawRightBarMotifs(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
-                drawCornerCharacters(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
+                if showCornerCharacters {
+                    drawRightBarMotifs(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
+                    drawCornerCharacters(in: &context, rect: cardRect, thumbBottomY: thumbBottomY)
+                }
             }
             .padding(-bleed)
             .allowsHitTesting(false)
@@ -912,10 +930,12 @@ struct FestiveVideoCardFrameOverlay: View {
 
 struct KidsTubeBrandMark: View {
     let compact: Bool
+    var narrow: Bool = false
     var theme: FestiveTheme = .classic
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let avatarSize: CGFloat = compact ? 38 : 44
+        let avatarSize: CGFloat = compact ? 38 : (narrow ? 40 : 44)
         HStack(spacing: compact ? 0 : 7) {
             ZStack {
                 Image("BapBoAvatar")
@@ -929,7 +949,7 @@ struct KidsTubeBrandMark: View {
                                 LinearGradient(
                                     colors: theme == .classic
                                         ? [Color(red: 0.96, green: 0.22, blue: 0.24), Color(red: 1.0, green: 0.78, blue: 0.20)]
-                                        : theme.cardBorderColors,
+                                        : theme.cardBorderColors(for: colorScheme),
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
@@ -945,7 +965,7 @@ struct KidsTubeBrandMark: View {
                 Image("BapBoWordmark")
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 36)
+                    .frame(height: narrow ? 33 : 36)
                     .shadow(color: Color.black.opacity(0.16), radius: 2, y: 1)
             }
         }
@@ -1229,6 +1249,384 @@ struct FestiveBackdropAtmosphere: View {
             Path(ellipseIn: CGRect(x: x - 2.2, y: y - 2.2, width: 4.4, height: 4.4)),
             with: .color(Color(red: 0.96, green: 0.56, blue: 0.10).opacity(alpha))
         )
+    }
+}
+
+// MARK: - Rich Thematic Header Garland Trim (Sits Cleanly Below Header, Never Overlaps Logo!)
+
+struct FestiveHeaderGarland: View {
+    let theme: FestiveTheme
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if theme != .classic {
+            Canvas { context, size in
+                let w = max(1.0, Double(size.width))
+                let h = max(1.0, Double(size.height))
+                let isDark = (colorScheme == .dark)
+
+                switch theme {
+                case .classic:
+                    break
+
+                case .christmas:
+                    // Scalloped emerald pine garland with tiny pine sprigs & glowing colorful fairy lights
+                    let segments = max(5, Int(w / 68.0))
+                    let segW = w / Double(segments)
+                    var cord = Path()
+                    cord.move(to: CGPoint(x: 0, y: 2.0))
+                    for i in 0..<segments {
+                        let x0 = Double(i) * segW
+                        let x1 = x0 + segW
+                        cord.addQuadCurve(to: CGPoint(x: x1, y: 2.0), control: CGPoint(x: (x0 + x1) * 0.5, y: h - 3.0))
+                    }
+                    let pineCol = isDark
+                        ? Color(red: 0.18, green: 0.74, blue: 0.40)
+                        : Color(red: 0.10, green: 0.56, blue: 0.28)
+                    context.stroke(cord, with: .color(pineCol.opacity(0.82)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+
+                    let bulbColors: [Color] = [
+                        Color(red: 1.0, green: 0.26, blue: 0.28),
+                        Color(red: 1.0, green: 0.84, blue: 0.20),
+                        Color(red: 0.22, green: 0.86, blue: 0.46),
+                        Color(red: 0.30, green: 0.84, blue: 1.0)
+                    ]
+                    for i in 0..<segments {
+                        let x0 = Double(i) * segW
+                        let cx = x0 + segW * 0.5
+                        let cy = h * 0.56
+                        // Tiny pine needle accents on left/right of bulb
+                        for side in [-1.0, 1.0] {
+                            let nx = cx + side * 8.0
+                            let ny = cy - 2.2
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: nx - 3.2, y: ny - 1.5, width: 6.4, height: 3.0)),
+                                with: .color(pineCol.opacity(0.75))
+                            )
+                        }
+                        let col = bulbColors[i % bulbColors.count]
+                        context.fill(Path(ellipseIn: CGRect(x: cx - 5.6, y: cy - 5.6, width: 11.2, height: 11.2)), with: .color(col.opacity(isDark ? 0.34 : 0.24)))
+                        context.fill(Path(ellipseIn: CGRect(x: cx - 2.8, y: cy - 2.8, width: 5.6, height: 5.6)), with: .color(col))
+                        context.fill(Path(ellipseIn: CGRect(x: cx - 1.0, y: cy - 1.5, width: 1.8, height: 1.8)), with: .color(Color.white.opacity(0.85)))
+                    }
+
+                case .ocean:
+                    // Layered sparkling ocean waves with white seafoam crests & floating bubbles!
+                    var backWave = Path()
+                    backWave.move(to: CGPoint(x: 0, y: h))
+                    var x = 0.0
+                    while x <= w + 6.0 {
+                        let y = h * 0.44 + sin(x * 0.055 + 1.4) * 3.4
+                        backWave.addLine(to: CGPoint(x: x, y: y))
+                        x += 6.0
+                    }
+                    backWave.addLine(to: CGPoint(x: w, y: h))
+                    backWave.closeSubpath()
+                    context.fill(
+                        backWave,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.14, green: 0.84, blue: 0.96).opacity(isDark ? 0.28 : 0.22),
+                                Color(red: 0.04, green: 0.52, blue: 0.92).opacity(isDark ? 0.36 : 0.26)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: h)
+                        )
+                    )
+
+                    var frontCrest = Path()
+                    var foamCrest = Path()
+                    x = 0.0
+                    while x <= w + 6.0 {
+                        let y = h * 0.54 + sin(x * 0.078) * 3.6
+                        if x == 0.0 {
+                            frontCrest.move(to: CGPoint(x: x, y: y))
+                            foamCrest.move(to: CGPoint(x: x, y: y - 1.5))
+                        } else {
+                            frontCrest.addLine(to: CGPoint(x: x, y: y))
+                            foamCrest.addLine(to: CGPoint(x: x, y: y - 1.5))
+                        }
+                        x += 5.0
+                    }
+                    context.stroke(
+                        frontCrest,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.14, green: 0.86, blue: 0.96),
+                                Color(red: 0.04, green: 0.58, blue: 0.96),
+                                Color(red: 0.10, green: 0.84, blue: 0.82)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
+                    )
+                    context.stroke(
+                        foamCrest,
+                        with: .color(Color.white.opacity(isDark ? 0.42 : 0.72)),
+                        style: StrokeStyle(lineWidth: 1.0, lineCap: .round, dash: [7, 9])
+                    )
+
+                    // Tiny sparkling sea bubbles hovering above wave troughs
+                    let bCount = max(5, Int(w / 68.0))
+                    let bStep = w / Double(bCount)
+                    for i in 0..<bCount {
+                        let bx = (Double(i) + 0.5) * bStep
+                        let by = (i % 2 == 0) ? 4.2 : 5.6
+                        let br: Double = (i % 2 == 0) ? 2.6 : 1.9
+                        let rect = CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2)
+                        context.fill(Path(ellipseIn: rect), with: .color(Color(red: 0.44, green: 0.92, blue: 1.0).opacity(0.45)))
+                        context.stroke(Path(ellipseIn: rect), with: .color(Color.white.opacity(0.85)), lineWidth: 0.9)
+                    }
+
+                case .tet:
+                    // Scalloped crimson-gold festive festoon with alternating hoa mai, hoa dao & mini lanterns
+                    let segments = max(5, Int(w / 70.0))
+                    let segW = w / Double(segments)
+                    var festoon = Path()
+                    festoon.move(to: CGPoint(x: 0, y: 2.0))
+                    for i in 0..<segments {
+                        let x0 = Double(i) * segW
+                        let x1 = x0 + segW
+                        festoon.addQuadCurve(to: CGPoint(x: x1, y: 2.0), control: CGPoint(x: (x0 + x1) * 0.5, y: h - 3.5))
+                    }
+                    context.stroke(
+                        festoon,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 1.0, green: 0.80, blue: 0.20),
+                                Color(red: 0.94, green: 0.18, blue: 0.18),
+                                Color(red: 1.0, green: 0.80, blue: 0.20)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 1.9, lineCap: .round)
+                    )
+
+                    for i in 0..<segments {
+                        let cx = (Double(i) + 0.5) * segW
+                        let cy = h * 0.58
+                        if i % 3 == 1 {
+                            // Mini red-gold Tet lantern
+                            let lRect = CGRect(x: cx - 3.8, y: cy - 3.4, width: 7.6, height: 6.8)
+                            context.fill(Path(roundedRect: lRect, cornerRadius: 3.0), with: .color(Color(red: 0.94, green: 0.14, blue: 0.16)))
+                            context.stroke(Path(roundedRect: lRect, cornerRadius: 3.0), with: .color(Color(red: 1.0, green: 0.84, blue: 0.22)), lineWidth: 0.9)
+                        } else {
+                            // 5-petal golden Hoa Mai or pink Hoa Dao
+                            let isMai = (i % 2 == 0)
+                            let petalCol = isMai ? Color(red: 1.0, green: 0.84, blue: 0.16) : Color(red: 1.0, green: 0.52, blue: 0.72)
+                            let centerCol = isMai ? Color(red: 0.92, green: 0.34, blue: 0.08) : Color(red: 1.0, green: 0.86, blue: 0.22)
+                            drawGarlandBlossom(in: &context, cx: cx, cy: cy, r: 4.5, petal: petalCol, center: centerCol)
+                        }
+                    }
+
+                case .midAutumn:
+                    // Scalloped golden starry ribbon with glowing Mid-Autumn lanterns & 4-point stars
+                    let segments = max(5, Int(w / 72.0))
+                    let segW = w / Double(segments)
+                    var ribbon = Path()
+                    ribbon.move(to: CGPoint(x: 0, y: 2.0))
+                    for i in 0..<segments {
+                        let x0 = Double(i) * segW
+                        let x1 = x0 + segW
+                        ribbon.addQuadCurve(to: CGPoint(x: x1, y: 2.0), control: CGPoint(x: (x0 + x1) * 0.5, y: h - 3.5))
+                    }
+                    context.stroke(
+                        ribbon,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 1.0, green: 0.76, blue: 0.22).opacity(0.85),
+                                Color(red: 0.98, green: 0.46, blue: 0.12).opacity(0.85),
+                                Color(red: 1.0, green: 0.76, blue: 0.22).opacity(0.85)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+                    )
+
+                    for i in 0..<segments {
+                        let cx = (Double(i) + 0.5) * segW
+                        let cy = h * 0.56
+                        if i % 2 == 0 {
+                            let col = (i % 4 == 0) ? Color(red: 0.98, green: 0.38, blue: 0.10) : Color(red: 1.0, green: 0.72, blue: 0.14)
+                            context.fill(Path(ellipseIn: CGRect(x: cx - 5.6, y: cy - 5.6, width: 11.2, height: 11.2)), with: .color(col.opacity(0.24)))
+                            let body = CGRect(x: cx - 3.6, y: cy - 3.8, width: 7.2, height: 7.6)
+                            context.fill(Path(roundedRect: body, cornerRadius: 3.2), with: .color(col))
+                            context.stroke(Path(roundedRect: body, cornerRadius: 3.2), with: .color(Color(red: 1.0, green: 0.88, blue: 0.34)), lineWidth: 0.8)
+                        } else {
+                            drawGarlandStar(in: &context, cx: cx, cy: cy, r: 4.5, color: Color(red: 1.0, green: 0.86, blue: 0.28))
+                        }
+                    }
+
+                case .space:
+                    // Sweeping curved cosmic stardust arc with glowing 4-point stars & mini ringed planets
+                    var orbit = Path()
+                    var x = 0.0
+                    while x <= w + 6.0 {
+                        let y = h * 0.52 + sin(x * 0.052) * 3.6
+                        if x == 0.0 { orbit.move(to: CGPoint(x: x, y: y)) }
+                        else { orbit.addLine(to: CGPoint(x: x, y: y)) }
+                        x += 6.0
+                    }
+                    context.stroke(
+                        orbit,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.58, green: 0.34, blue: 1.0).opacity(0.75),
+                                Color(red: 0.24, green: 0.84, blue: 1.0).opacity(0.90),
+                                Color(red: 0.72, green: 0.40, blue: 1.0).opacity(0.75)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [8, 5])
+                    )
+
+                    let count = max(5, Int(w / 68.0))
+                    let step = w / Double(count)
+                    for i in 0..<count {
+                        let cx = (Double(i) + 0.5) * step
+                        let cy = h * 0.52 + sin(cx * 0.052) * 3.6
+                        if i % 3 == 1 {
+                            // Mini ringed Saturn planet
+                            var ring = Path()
+                            ring.addEllipse(in: CGRect(x: -6.8, y: -2.0, width: 13.6, height: 4.0))
+                            var tr = CGAffineTransform(translationX: cx, y: cy)
+                            tr = tr.rotated(by: -0.32)
+                            context.stroke(ring.applying(tr), with: .color(Color(red: 0.42, green: 0.90, blue: 1.0)), lineWidth: 1.2)
+                            context.fill(Path(ellipseIn: CGRect(x: cx - 3.6, y: cy - 3.6, width: 7.2, height: 7.2)), with: .color(Color(red: 0.66, green: 0.40, blue: 1.0)))
+                        } else {
+                            let sCol = (i % 2 == 0) ? Color(red: 0.42, green: 0.90, blue: 1.0) : Color(red: 1.0, green: 0.88, blue: 0.36)
+                            context.fill(Path(ellipseIn: CGRect(x: cx - 5.0, y: cy - 5.0, width: 10.0, height: 10.0)), with: .color(sCol.opacity(0.22)))
+                            drawGarlandStar(in: &context, cx: cx, cy: cy, r: 4.4, color: sCol)
+                        }
+                    }
+
+                case .superhero:
+                    // Dynamic comic zigzag energy wave (Blue -> Gold -> Red) with golden lightning bolts
+                    var zig = Path()
+                    let zStep = 18.0
+                    var zx = 0.0
+                    var up = true
+                    zig.move(to: CGPoint(x: 0, y: h * 0.55))
+                    while zx < w + zStep {
+                        zx += zStep
+                        zig.addLine(to: CGPoint(x: zx, y: up ? h * 0.28 : h * 0.76))
+                        up.toggle()
+                    }
+                    context.stroke(
+                        zig,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.14, green: 0.50, blue: 1.0),
+                                Color(red: 1.0, green: 0.84, blue: 0.18),
+                                Color(red: 0.94, green: 0.16, blue: 0.24)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                    )
+
+                    let bCount = max(4, Int(w / 78.0))
+                    let bStep = w / Double(bCount)
+                    for i in 0..<bCount {
+                        let cx = (Double(i) + 0.5) * bStep
+                        let cy = h * 0.52
+                        if i % 2 == 0 {
+                            var bolt = Path()
+                            bolt.move(to: CGPoint(x: cx + 1.5, y: cy - 5.4))
+                            bolt.addLine(to: CGPoint(x: cx - 3.2, y: cy + 0.4))
+                            bolt.addLine(to: CGPoint(x: cx + 0.2, y: cy + 0.4))
+                            bolt.addLine(to: CGPoint(x: cx - 1.6, y: cy + 5.6))
+                            bolt.addLine(to: CGPoint(x: cx + 3.4, y: cy - 0.8))
+                            bolt.addLine(to: CGPoint(x: cx + 0.1, y: cy - 0.8))
+                            bolt.closeSubpath()
+                            context.fill(bolt, with: .color(Color(red: 1.0, green: 0.86, blue: 0.18)))
+                        } else {
+                            drawGarlandStar(in: &context, cx: cx, cy: cy, r: 4.2, color: Color(red: 1.0, green: 0.86, blue: 0.20))
+                        }
+                    }
+
+                case .dinosaur:
+                    // Winding emerald tropical jungle vine with alternating green fern leaves & amber berries
+                    var vine = Path()
+                    var x = 0.0
+                    while x <= w + 6.0 {
+                        let y = h * 0.52 + sin(x * 0.068) * 3.4
+                        if x == 0.0 { vine.move(to: CGPoint(x: x, y: y)) }
+                        else { vine.addLine(to: CGPoint(x: x, y: y)) }
+                        x += 6.0
+                    }
+                    context.stroke(
+                        vine,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.12, green: 0.64, blue: 0.30),
+                                Color(red: 0.44, green: 0.78, blue: 0.16),
+                                Color(red: 0.12, green: 0.64, blue: 0.30)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
+                        ),
+                        style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round)
+                    )
+
+                    let lCount = max(5, Int(w / 62.0))
+                    let lStep = w / Double(lCount)
+                    for i in 0..<lCount {
+                        let cx = (Double(i) + 0.5) * lStep
+                        let cy = h * 0.52 + sin(cx * 0.068) * 3.4
+                        if i % 3 == 1 {
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: cx - 2.6, y: cy - 2.6, width: 5.2, height: 5.2)),
+                                with: .color(Color(red: 0.98, green: 0.70, blue: 0.14))
+                            )
+                        } else {
+                            // Paired angled jungle leaves
+                            for side in [-1.0, 1.0] {
+                                var ctx = context
+                                ctx.translateBy(x: cx + side * 3.0, y: cy + side * 1.4)
+                                ctx.rotate(by: Angle(radians: side * 0.55))
+                                ctx.fill(
+                                    Path(ellipseIn: CGRect(x: -4.2, y: -2.0, width: 8.4, height: 4.0)),
+                                    with: .color(side > 0 ? Color(red: 0.18, green: 0.76, blue: 0.32) : Color(red: 0.36, green: 0.80, blue: 0.22))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 16)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func drawGarlandBlossom(in context: inout GraphicsContext, cx: Double, cy: Double, r: Double, petal: Color, center: Color) {
+        let pr = r * 0.44
+        for i in 0..<5 {
+            let a = (Double(i) / 5.0) * .pi * 2.0 - .pi / 2.0
+            let px = cx + cos(a) * r * 0.55
+            let py = cy + sin(a) * r * 0.55
+            context.fill(Path(ellipseIn: CGRect(x: px - pr, y: py - pr, width: pr * 2, height: pr * 2)), with: .color(petal))
+        }
+        let cr = r * 0.32
+        context.fill(Path(ellipseIn: CGRect(x: cx - cr, y: cy - cr, width: cr * 2, height: cr * 2)), with: .color(center))
+    }
+
+    private func drawGarlandStar(in context: inout GraphicsContext, cx: Double, cy: Double, r: Double, color: Color) {
+        var p = Path()
+        let inner = r * 0.32
+        for i in 0..<8 {
+            let a = Double(i) * (.pi / 4.0)
+            let rad = (i % 2 == 0) ? r : inner
+            let pt = CGPoint(x: cx + cos(a) * rad, y: cy + sin(a) * rad)
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        context.fill(p, with: .color(color))
     }
 }
 
@@ -1719,6 +2117,28 @@ struct FestiveThemePickerSheet: View {
                                     .font(.system(size: 16, weight: .bold))
                                     .foregroundStyle(store.festiveTheme.accentColor)
                                 Text(store.language == .vi ? "Hiệu ứng nền rơi" : "Background Effects")
+                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            }
+                        }
+                        .tint(store.festiveTheme.accentColor)
+
+                        Divider()
+
+                        Toggle(isOn: Binding(
+                            get: { store.frameCharactersEnabled },
+                            set: { newVal in
+                                HapticFeedback.selectionChanged()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    store.frameCharactersEnabled = newVal
+                                }
+                                store.saveToDisk()
+                            }
+                        )) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "face.smiling.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(store.festiveTheme.accentColor)
+                                Text(store.language == .vi ? "Nhân vật góc khung video" : "Frame Corner Characters")
                                     .font(.system(.subheadline, design: .rounded).weight(.bold))
                             }
                         }

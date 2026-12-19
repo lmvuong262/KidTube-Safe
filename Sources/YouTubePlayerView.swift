@@ -114,6 +114,7 @@ struct SafeYouTubeIFramePlayer: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.evaluateJavaScript("if (typeof clearRetryTimers === 'function') clearRetryTimers(); if (typeof progressTimer !== 'undefined' && progressTimer) { clearInterval(progressTimer); progressTimer = null; }", completionHandler: nil)
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -158,14 +159,14 @@ struct SafeYouTubeIFramePlayer: UIViewRepresentable {
         }
 
         @objc func handleSwipeUp() {
-            DispatchQueue.main.async {
-                self.onSwipeUp()
+            DispatchQueue.main.async { [weak self] in
+                self?.onSwipeUp()
             }
         }
 
         @objc func handleSwipeDown() {
-            DispatchQueue.main.async {
-                self.onSwipeDown()
+            DispatchQueue.main.async { [weak self] in
+                self?.onSwipeDown()
             }
         }
 
@@ -416,7 +417,8 @@ struct SafeYouTubeIFramePlayer: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any],
                   let type = body["type"] as? String else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
                 switch type {
                 case "ready":
                     self.isPlayerReady = true
@@ -529,13 +531,15 @@ struct KidsPlayerOverlay: View {
             let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
             let fullScreenWidth = max(1, safeW + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing)
             let fullScreenHeight = max(1, safeH + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+            let landscapeHorizontalOffset = (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2.0
+            let currentRelated = relatedVideos
 
             ZStack(alignment: .top) {
                 Color.black.ignoresSafeArea()
 
                 // 1. Portrait Details & Vertical Related Videos List (below portrait player)
                 if !isLandscape {
-                    portraitBody(topOffset: topBarHeight + portraitPlayerHeight)
+                    portraitBody(topOffset: topBarHeight + portraitPlayerHeight, related: currentRelated)
                         .transition(.opacity)
 
                     portraitTopBar
@@ -566,7 +570,7 @@ struct KidsPlayerOverlay: View {
                             playNextRelated()
                         },
                         onSwipeUp: {
-                            guard isLandscape, !relatedVideos.isEmpty else { return }
+                            guard isLandscape, !currentRelated.isEmpty else { return }
                             openLandscapeDrawer()
                         },
                         onSwipeDown: {
@@ -598,12 +602,15 @@ struct KidsPlayerOverlay: View {
                     width: isLandscape ? fullScreenWidth : safeW,
                     height: isLandscape ? fullScreenHeight : portraitPlayerHeight
                 )
-                .offset(y: isLandscape ? -geo.safeAreaInsets.top : topBarHeight)
+                .offset(
+                    x: isLandscape ? landscapeHorizontalOffset : 0,
+                    y: isLandscape ? -geo.safeAreaInsets.top : topBarHeight
+                )
                 .zIndex(2)
 
                 // 3. Landscape Fullscreen Floating Controls + Swipe-Up/Down Related Videos Drawer
                 if isLandscape {
-                    landscapeFullscreenOverlay
+                    landscapeFullscreenOverlay(related: currentRelated)
                         .frame(width: safeW, height: safeH)
                         .zIndex(5)
                 }
@@ -704,7 +711,7 @@ struct KidsPlayerOverlay: View {
         .buttonStyle(.plain)
     }
 
-    private func portraitBody(topOffset: CGFloat) -> some View {
+    private func portraitBody(topOffset: CGFloat, related: [ManagedVideo]) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -728,7 +735,7 @@ struct KidsPlayerOverlay: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
 
-                if !relatedVideos.isEmpty {
+                if !related.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "rectangle.stack.fill")
                             .font(.caption)
@@ -740,7 +747,7 @@ struct KidsPlayerOverlay: View {
                     .padding(.horizontal, 16)
 
                     LazyVStack(spacing: 12) {
-                        ForEach(relatedVideos) { nextVid in
+                        ForEach(related) { nextVid in
                             Button {
                                 store.playVideo(nextVid)
                             } label: {
@@ -784,7 +791,7 @@ struct KidsPlayerOverlay: View {
 
     // MARK: - Landscape Fullscreen Floating Chrome & Swipe-Up / Swipe-Down Related Drawer
 
-    private var landscapeFullscreenOverlay: some View {
+    private func landscapeFullscreenOverlay(related: [ManagedVideo]) -> some View {
         ZStack(alignment: .bottom) {
             if showUpNextDrawer {
                 Color.black.opacity(0.38)
@@ -844,7 +851,7 @@ struct KidsPlayerOverlay: View {
                         }
                         .buttonStyle(.plain)
 
-                        if !relatedVideos.isEmpty {
+                        if !related.isEmpty {
                             Button {
                                 if showUpNextDrawer {
                                     closeLandscapeDrawer()
@@ -870,7 +877,7 @@ struct KidsPlayerOverlay: View {
                 Spacer()
             }
 
-            if showUpNextDrawer && !relatedVideos.isEmpty {
+            if showUpNextDrawer && !related.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(spacing: 6) {
                         Capsule()
@@ -905,7 +912,7 @@ struct KidsPlayerOverlay: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
-                            ForEach(relatedVideos) { nextVid in
+                            ForEach(related) { nextVid in
                                 Button {
                                     closeLandscapeDrawer()
                                     store.playVideo(nextVid)

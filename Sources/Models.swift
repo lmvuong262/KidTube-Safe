@@ -423,6 +423,7 @@ struct FamilyBackupPayload: Codable, Sendable {
     var allowShorts: Bool? = nil
     var festiveTheme: FestiveTheme? = nil
     var themeEffectsEnabled: Bool? = nil
+    var frameCharactersEnabled: Bool? = nil
     var lastGlobalSyncAt: Date? = nil
     var syncRevision: Int? = nil
     var settingsRevision: Int? = nil
