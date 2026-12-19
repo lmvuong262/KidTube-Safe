@@ -43,6 +43,8 @@ struct KidsTubeRootView: View {
     @State private var lastScrollY: CGFloat = 0
     @State private var isPadSidebarCollapsed = false
     @State private var homeDisplayLimit = 48
+    @State private var pullDownDistance: CGFloat = 0
+    @State private var pullRefreshArmed: Bool = false
 
     // Swipeable bottom navigation bar state
     @Namespace private var bottomNavNamespace
@@ -117,8 +119,12 @@ struct KidsTubeRootView: View {
                     mainContentColumn(availableWidth: geo.size.width, usePadSplit: false)
                 }
 
-                // Floating iPhone Bottom Capsule Navigation Bar (auto-hides smoothly on scroll down)
-                if !usePadSplit && !isCompactHeight && !isChromeHidden && store.activeVideo == nil && !store.isTimeLimitLocked {
+                // Floating iPhone Bottom Capsule Navigation Bar (remains visible when video is minimized to corner!)
+                let showFloatingDock = !usePadSplit && !isCompactHeight && !isChromeHidden
+                    && (store.activeVideo == nil || store.isPlayerMinimized)
+                    && !store.isTimeLimitLocked
+
+                if showFloatingDock {
                     VStack {
                         Spacer()
                         floatingBottomNavBar
@@ -129,7 +135,6 @@ struct KidsTubeRootView: View {
                     .zIndex(4)
                 }
 
-
                 if store.isTimeLimitLocked {
                     TimeLimitLockedView(store: store) {
                         showParentGate = true
@@ -139,9 +144,16 @@ struct KidsTubeRootView: View {
                 }
 
                 if let video = store.activeVideo {
-                    KidsPlayerOverlay(video: video, store: store)
-                        .transition(.opacity)
-                        .zIndex(15)
+                    KidsPlayerOverlay(
+                        video: video,
+                        store: store,
+                        containerSize: geo.size,
+                        safeAreaInsets: geo.safeAreaInsets,
+                        bottomDockVisible: showFloatingDock,
+                        isPad: usePadSplit
+                    )
+                    .transition(.opacity)
+                    .zIndex(15)
                 }
 
                 if let toast = store.toastMessage {
@@ -200,9 +212,22 @@ struct KidsTubeRootView: View {
                     isChromeHidden = false
                 }
             }
+            let clampedPull = min(offset, 110)
+            if abs(clampedPull - pullDownDistance) >= 2 || (clampedPull <= 2 && pullDownDistance > 0) {
+                pullDownDistance = clampedPull <= 2 ? 0 : clampedPull
+            }
+            if offset >= 68 && !pullRefreshArmed && !store.isSyncing {
+                pullRefreshArmed = true
+                HapticFeedback.impactLight()
+                store.pullToRefreshFeed()
+            } else if offset <= 10 && pullRefreshArmed {
+                pullRefreshArmed = false
+            }
             lastScrollY = 0
             return
         }
+        if pullDownDistance > 0 { pullDownDistance = 0 }
+        if pullRefreshArmed { pullRefreshArmed = false }
         let delta = offset - lastScrollY
         if abs(delta) < 8 { return }
 
@@ -220,10 +245,55 @@ struct KidsTubeRootView: View {
 
     private func resetChromeForTabSwitch() {
         lastScrollY = 0
+        pullDownDistance = 0
+        pullRefreshArmed = false
         if isChromeHidden {
             withAnimation(.easeOut(duration: 0.22)) {
                 isChromeHidden = false
             }
+        }
+    }
+
+    @ViewBuilder
+    private var pullToRefreshHeader: some View {
+        let isPulling = pullDownDistance > 12
+        let isReady = pullDownDistance >= 68 || pullRefreshArmed
+        if store.isSyncing || isPulling {
+            HStack(spacing: 8) {
+                if store.isSyncing {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(readableAccent)
+                        .scaleEffect(0.85)
+                    Text(store.language == .vi ? "Đang làm mới video..." : "Refreshing videos...")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(readableAccent)
+                } else {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(readableAccent)
+                        .rotationEffect(.degrees(isReady ? 180 : 0))
+                        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isReady)
+                    Text(
+                        isReady
+                            ? (store.language == .vi ? "Đang kích hoạt làm mới..." : "Refreshing...")
+                            : (store.language == .vi ? "Kéo xuống để làm mới" : "Pull down to refresh")
+                    )
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color(uiColor: .systemBackground).opacity(0.92))
+            .overlay(
+                Capsule().stroke(readableAccent.opacity(0.32), lineWidth: 1.0)
+            )
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(0.08), radius: 5, y: 2)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 6)
+            .transition(.opacity.combined(with: .scale(scale: 0.92)))
         }
     }
 
@@ -633,6 +703,7 @@ struct KidsTubeRootView: View {
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 ScrollOffsetAnchor()
+                pullToRefreshHeader
 
                 // Vibrant Icon-Forward Category Chips
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -906,6 +977,7 @@ struct KidsTubeRootView: View {
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 ScrollOffsetAnchor()
+                pullToRefreshHeader
 
                 if store.approvedChannelsForActiveChild.isEmpty {
                     emptySearchOrFeedView
@@ -984,6 +1056,7 @@ struct KidsTubeRootView: View {
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 ScrollOffsetAnchor()
+                pullToRefreshHeader
 
                 if items.isEmpty {
                     VStack(spacing: 10) {

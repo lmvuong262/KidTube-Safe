@@ -17,12 +17,9 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
-// MARK: - Auto-Sizing Container UIView (Seamless Zero-Reload Reparenting & Rotation)
+// MARK: - Auto-Sizing Container UIView (Zero-Reload Reparenting, Smooth Rotation & Mini-Player Resize)
 
 private final class PlayerViewportContainerView: UIView {
-    var onBoundsChanged: (() -> Void)?
-    private var lastReportedSize: CGSize = .zero
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -40,14 +37,18 @@ private final class PlayerViewportContainerView: UIView {
                 sub.frame = bounds
             }
         }
-        if bounds.size != lastReportedSize && bounds.width > 1 && bounds.height > 1 {
-            lastReportedSize = bounds.size
-            onBoundsChanged?()
-        }
     }
 }
 
-// MARK: - Persistent Pre-Warmed Clean YouTube Engine (Zero Logo, Zero "More Videos", Instant Playback)
+// MARK: - Isolated High-Frequency Timeline State (Prevents 500ms Full-Overlay SwiftUI Redraws!)
+
+@MainActor
+final class PlayerTimelineState: ObservableObject {
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+}
+
+// MARK: - Persistent Pre-Warmed Clean YouTube Engine (Zero Logo, Zero "More Videos", Instant 60fps Playback)
 
 @MainActor
 final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
@@ -57,13 +58,14 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     private static let containerHost = "www.youtube-nocookie.com"
     private static let containerURL = URL(string: "https://www.youtube-nocookie.com")
 
+    /// Observed ONLY by the compact scrubber bar so 500ms ticks NEVER re-render the video player or related list!
+    let timeline = PlayerTimelineState()
+
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = false
     @Published var isStartingPlayback: Bool = false
     @Published var isMuted: Bool = false
     @Published var captionsEnabled: Bool = false
-    @Published var currentTime: Double = 0
-    @Published var duration: Double = 0
     @Published var playbackError: Bool = false
 
     private var webView: WKWebView?
@@ -115,9 +117,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     func attachViewport(_ container: UIView) {
+        // Fast no-op when already attached to this exact container (prevents redundant layout/JS thrashing!)
+        if activeViewport === container, let wv = webView, wv.superview === container {
+            return
+        }
         activeViewport = container
         ensureWebViewAttached(to: container)
-        syncViewportInJS()
     }
 
     func detachViewportIfCurrent(_ container: UIView) {
@@ -130,7 +135,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         guard YouTubeValidator.isValidVideoID(videoId) else { return }
         let safeStart = max(0, startSeconds)
 
-        // Activate audio session synchronously on user tap
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
 
@@ -140,8 +144,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isBuffering = true
         isStartingPlayback = true
         isMuted = false
-        currentTime = Double(safeStart)
-        duration = 0
+        timeline.currentTime = Double(safeStart)
+        timeline.duration = 0
         lastSavedProgressSecond = -10
         scheduleLoadingSafetyDismiss()
 
@@ -158,7 +162,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             let js: String
             if canInstantStartCued {
-                js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued(); true; } else { false; }"
+                js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued('\(videoId)'); true; } else { false; }"
             } else {
                 js = "if (typeof window.bapBoLoadVideo === 'function') { window.bapBoLoadVideo('\(videoId)', \(safeStart)); true; } else { false; }"
             }
@@ -172,14 +176,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 }
             }
         } else if isEngineBooted {
-            // Warmup is already in flight — queue immediate switch the moment onReady fires
             pendingPlayRequest = (videoId, safeStart)
             currentVideoID = videoId
             if videoId == warmedSeedVideoID && safeStart == 0 {
-                wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay(); }", completionHandler: nil)
+                wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)'); }", completionHandler: nil)
             }
         } else {
-            // Cold launch instant boot directly with tapped video
             pendingPlayRequest = nil
             bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
         }
@@ -231,6 +233,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func resumePlay() {
         playbackError = false
+        isPlaying = true
         webView?.evaluateJavaScript(
             "if (typeof window.bapBoForcePlay === 'function') { window.bapBoForcePlay(); }",
             completionHandler: nil
@@ -246,8 +249,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        currentTime = clamped
+        let dur = timeline.duration
+        let clamped = max(0, dur > 0 ? min(seconds, dur) : seconds)
+        timeline.currentTime = clamped
         webView?.evaluateJavaScript(
             "if (typeof window.bapBoSeekTo === 'function') { window.bapBoSeekTo(\(clamped)); }",
             completionHandler: nil
@@ -255,7 +259,14 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     func skip(by delta: Double) {
-        seek(to: currentTime + delta)
+        seek(to: timeline.currentTime + delta)
+    }
+
+    func restartVideo() {
+        seek(to: 0)
+        if !isPlaying {
+            resumePlay()
+        }
     }
 
     func toggleMute() {
@@ -289,24 +300,16 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func retryCurrentVideo() {
         guard !currentVideoID.isEmpty else { return }
-        let resumeAt = Int(currentTime)
+        let resumeAt = Int(timeline.currentTime)
         bootEngine(videoId: currentVideoID, startSeconds: resumeAt, autoplay: true)
     }
 
-    func syncViewportInJS() {
-        webView?.evaluateJavaScript(
-            "if (typeof syncPlayerViewport === 'function') { syncPlayerViewport(); }",
-            completionHandler: nil
-        )
-    }
-
-    // MARK: - Internal WKWebView Creation & Clean CSS Injection (All Frames!)
+    // MARK: - Internal WKWebView Creation & 5-Layer Clean Embed Injection
 
     private func ensureWebView() -> WKWebView {
         if let existing = webView { return existing }
 
         let config = WKWebViewConfiguration()
-        // Default data store on cookie-less youtube-nocookie.com caches YouTube's heavy base.js on disk for instant cold starts
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
@@ -320,10 +323,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         let controller = WKUserContentController()
         controller.add(WeakScriptMessageProxy(target: self), name: Self.handlerName)
 
-        // CRITICAL: Inject 5-layer CSP-proof embed stripper into ALL frames (forMainFrameOnly: false)
-        // in isolated .defaultClient world at BOTH documentStart and documentEnd.
-        // Uses whitelist CSS + CSP nonce copy + adoptedStyleSheets + MutationObserver + `hidden` DOM attribute
-        // to permanently eliminate YouTube logo, "Video khác" (More videos), top bar, pause shelf & endscreens.
         let earlyStripScript = WKUserScript(
             source: Self.iframeCleanOverlayScript,
             injectionTime: .atDocumentStart,
@@ -360,7 +359,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         if wv.superview !== container {
             container.addSubview(wv)
         }
-        wv.frame = container.bounds.isEmpty ? CGRect(x: 0, y: 0, width: 320, height: 180) : container.bounds
+        let targetFrame = container.bounds.isEmpty ? CGRect(x: 0, y: 0, width: 320, height: 180) : container.bounds
+        if wv.frame != targetFrame {
+            wv.frame = targetFrame
+        }
     }
 
     private func bootEngine(videoId: String, startSeconds: Int, autoplay: Bool) {
@@ -385,12 +387,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         <link rel="preconnect" href="https://googlevideo.com">
         <style>
           * { box-sizing: border-box; margin: 0; padding: 0; }
-          html, body { width: 100vw; height: 100vh; background: #000; overflow: hidden; }
+          html, body {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            overflow: hidden;
+          }
           #player {
             position: fixed;
             inset: 0;
-            width: 100vw !important;
-            height: 100vh !important;
+            top: 0;
+            left: 0;
+            width: 100% !important;
+            height: 100% !important;
             border: 0;
             pointer-events: none !important;
           }
@@ -411,6 +422,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             var hasStartedPlaying = false;
             var usedMutedFallback = false;
             var shouldAutoplayOnReady = \(autoplay ? "true" : "false");
+            var targetVideoId = '\(videoId)';
+            var switchGuardUntil = 0;
 
             function postMsg(obj) {
               try { window.webkit.messageHandlers.bapBoPlayer.postMessage(obj); } catch (e) {}
@@ -430,31 +443,37 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               }
             }
 
+            function getLoadedVideoId() {
+              try {
+                if (player && typeof player.getVideoData === 'function') {
+                  var vd = player.getVideoData();
+                  if (vd && vd.video_id) return String(vd.video_id);
+                }
+              } catch (e) {}
+              return '';
+            }
+
+            function isTargetVideoActive() {
+              if (!targetVideoId) return true;
+              var curId = getLoadedVideoId();
+              if (curId && curId !== targetVideoId) return false;
+              if (!curId && Date.now() < switchGuardUntil) return false;
+              return true;
+            }
+
             function startProgressPolling() {
               stopProgressPolling();
               progressTimer = setInterval(function() {
-                if (player && typeof player.getCurrentTime === 'function') {
+                if (!player || !isTargetVideoActive()) return;
+                if (typeof player.getCurrentTime === 'function') {
                   try {
                     var t = Number(player.getCurrentTime() || 0);
                     var d = Number(player.getDuration() || 0);
                     var st = (typeof player.getPlayerState === 'function') ? player.getPlayerState() : -1;
-                    postMsg({ type: 'tick', current: t, duration: d, state: st });
+                    postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
                   } catch (e) {}
                 }
               }, 500);
-            }
-
-            function syncPlayerViewport() {
-              var w = Math.max(1, window.innerWidth || 320);
-              var h = Math.max(1, window.innerHeight || 180);
-              var el = document.getElementById('player');
-              if (el) {
-                el.style.width = '100%';
-                el.style.height = '100%';
-              }
-              if (player && typeof player.setSize === 'function') {
-                try { player.setSize(w, h); } catch (e) {}
-              }
             }
 
             function attemptPlay(allowMutedFallback) {
@@ -466,18 +485,18 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 }
               } catch (e) {}
 
-              if (state === 1) {
+              if (state === 1 && isTargetVideoActive()) {
                 hasStartedPlaying = true;
                 clearRetryTimers();
                 var mutedNow = false;
                 try { mutedNow = !!player.isMuted(); } catch (e) {}
                 var dNow = 0;
                 try { dNow = Number(player.getDuration() || 0); } catch (e) {}
-                postMsg({ type: 'playing', muted: mutedNow, duration: dNow });
+                postMsg({ type: 'playing', muted: mutedNow, duration: dNow, videoId: targetVideoId });
                 return;
               }
-              if (state === 3) {
-                postMsg({ type: 'buffering' });
+              if (state === 3 && isTargetVideoActive()) {
+                postMsg({ type: 'buffering', videoId: targetVideoId });
                 return;
               }
 
@@ -494,47 +513,55 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
             }
 
-            function scheduleFastAutoplayWatchdog() {
+            function scheduleFastAutoplayWatchdog(initialDelayMs) {
               clearRetryTimers();
               hasStartedPlaying = false;
               usedMutedFallback = false;
+              var d0 = initialDelayMs || 0;
 
-              attemptPlay(false);
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, 80));
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, 220));
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, 480));
-              retryTimers.push(setTimeout(function() { attemptPlay(true); }, 850));
+              if (d0 === 0) {
+                attemptPlay(false);
+              } else {
+                retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0));
+              }
+              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 180));
+              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 480));
+              retryTimers.push(setTimeout(function() { attemptPlay(true); }, d0 + 900));
             }
 
-            window.bapBoKickAutoplay = function() {
+            window.bapBoKickAutoplay = function(vid) {
+              if (vid) targetVideoId = vid;
               shouldAutoplayOnReady = true;
               if (player && !hasStartedPlaying) {
                 attemptPlay(false);
               }
             };
 
-            window.bapBoStartCued = function() {
+            window.bapBoStartCued = function(vid) {
+              if (vid) targetVideoId = vid;
               shouldAutoplayOnReady = true;
+              switchGuardUntil = 0;
               if (!player) return;
-              syncPlayerViewport();
               startProgressPolling();
-              scheduleFastAutoplayWatchdog();
+              scheduleFastAutoplayWatchdog(0);
             };
 
             window.bapBoLoadVideo = function(vid, startSec) {
+              targetVideoId = vid;
               shouldAutoplayOnReady = true;
+              switchGuardUntil = Date.now() + 300;
               if (player && typeof player.loadVideoById === 'function') {
                 clearRetryTimers();
                 hasStartedPlaying = false;
                 usedMutedFallback = false;
-                syncPlayerViewport();
                 try {
                   if (typeof player.unMute === 'function') player.unMute();
                   if (typeof player.setVolume === 'function') player.setVolume(100);
                 } catch (e) {}
                 player.loadVideoById({ videoId: vid, startSeconds: startSec || 0 });
                 startProgressPolling();
-                scheduleFastAutoplayWatchdog();
+                // Wait 260ms before first watchdog check so we never read the PREVIOUS video's state === 1!
+                scheduleFastAutoplayWatchdog(260);
               }
             };
 
@@ -604,24 +631,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
             };
 
-            window.addEventListener('resize', syncPlayerViewport);
-            window.addEventListener('orientationchange', function() {
-              setTimeout(syncPlayerViewport, 50);
-              setTimeout(syncPlayerViewport, 200);
-            });
-
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
                 events: {
                   onReady: function(e) {
-                    syncPlayerViewport();
                     postMsg({ type: 'ready' });
                     if (shouldAutoplayOnReady) {
                       startProgressPolling();
-                      scheduleFastAutoplayWatchdog();
+                      scheduleFastAutoplayWatchdog(0);
                     }
                   },
                   onStateChange: function(e) {
+                    if (!isTargetVideoActive()) {
+                      // Ignore stale state events belonging to the previous video during switch!
+                      return;
+                    }
                     if (e.data === 1) {
                       hasStartedPlaying = true;
                       clearRetryTimers();
@@ -637,28 +661,28 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                           setTimeout(function() {
                             var stillMuted = false;
                             try { stillMuted = !!player.isMuted(); } catch (err) {}
-                            postMsg({ type: 'playing', muted: stillMuted, duration: dNow });
+                            postMsg({ type: 'playing', muted: stillMuted, duration: dNow, videoId: targetVideoId });
                           }, 100);
                         }, 90);
                       } else {
                         var mutedFlag = false;
                         try { mutedFlag = !!player.isMuted(); } catch (err) {}
-                        postMsg({ type: 'playing', muted: mutedFlag, duration: dNow });
+                        postMsg({ type: 'playing', muted: mutedFlag, duration: dNow, videoId: targetVideoId });
                       }
                     } else if (e.data === 2) {
-                      postMsg({ type: 'paused' });
+                      postMsg({ type: 'paused', videoId: targetVideoId });
                     } else if (e.data === 3) {
-                      postMsg({ type: 'buffering' });
+                      postMsg({ type: 'buffering', videoId: targetVideoId });
                     } else if (e.data === 5 && shouldAutoplayOnReady && !hasStartedPlaying) {
                       attemptPlay(false);
                     } else if (e.data === 0) {
                       stopProgressPolling();
-                      postMsg({ type: 'ended' });
+                      postMsg({ type: 'ended', videoId: targetVideoId });
                     }
                   },
                   onError: function(e) {
                     clearRetryTimers();
-                    postMsg({ type: 'error', code: e.data || 0 });
+                    postMsg({ type: 'error', code: e.data || 0, videoId: targetVideoId });
                   }
                 }
               });
@@ -694,18 +718,23 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     /// 5-Layer CSP-Proof Embed Stripper (isolated .defaultClient world, all frames, only activates inside /embed/).
-    /// Strictly protects #movie_player, .html5-video-container, <video> & captions while removing YouTube logo, "Video khác", top bar & endscreens.
+    /// Mathematically center-locks <video> (zero misalignment across Portrait, Landscape & Mini-Player!) while removing YouTube logo & "Video khác".
     private static let iframeCleanOverlayScript: String = """
     (function() {
-      // Only operate inside YouTube embed frames (never touch the outer wrapper container)
       var path = '';
       try { path = String(window.location.pathname || ''); } catch (e) {}
       if (path.indexOf('/embed/') !== 0) return;
 
       var css = `
         html, body {
+          position: fixed !important;
+          inset: 0 !important;
+          top: 0 !important;
+          left: 0 !important;
           width: 100% !important;
           height: 100% !important;
+          margin: 0 !important;
+          padding: 0 !important;
           background: #000 !important;
           overflow: hidden !important;
           user-select: none !important;
@@ -771,7 +800,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           visibility: hidden !important;
           pointer-events: none !important;
         }
-        /* POSITIVE PROTECTION INVARIANT: Video player root, container & <video> ALWAYS stay visible and full-bleed! */
+        /* POSITIVE PROTECTION & DEAD-CENTER LOCK: Video always fills 100% centered with zero offset! */
         #player,
         #movie_player,
         .html5-video-player,
@@ -779,28 +808,48 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           display: block !important;
           visibility: visible !important;
           opacity: 1 !important;
+          position: fixed !important;
+          inset: 0 !important;
+          top: 0 !important;
+          left: 0 !important;
           width: 100% !important;
           height: 100% !important;
           max-width: none !important;
           max-height: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          transform: none !important;
+          background: #000 !important;
         }
         video,
         .html5-main-video {
           display: block !important;
           visibility: visible !important;
           opacity: 1 !important;
-          position: absolute !important;
+          position: fixed !important;
           inset: 0 !important;
-          left: 0 !important;
           top: 0 !important;
+          left: 0 !important;
           width: 100% !important;
           height: 100% !important;
+          max-width: none !important;
+          max-height: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          transform: none !important;
           object-fit: contain !important;
+        }
+        .ytp-caption-window-container {
+          position: fixed !important;
+          left: 0 !important;
+          right: 0 !important;
+          bottom: 4% !important;
+          pointer-events: none !important;
+          z-index: 10 !important;
         }
       `;
 
       function applyStylesheet() {
-        // Layer A: Constructable StyleSheet (bypasses inline <style> CSP on iOS 16.4+)
         try {
           if (!window.__bapBoAdoptedSheet && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
             var sheet = new CSSStyleSheet();
@@ -812,7 +861,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           }
         } catch (e) {}
 
-        // Layer B: Nonce-aware <style> tag (re-creates with real CSP nonce once page <head> has loaded)
         try {
           var nonceEl = document.querySelector('style[nonce], script[nonce]');
           var pageNonce = nonceEl ? (nonceEl.nonce || nonceEl.getAttribute('nonce') || '') : '';
@@ -946,7 +994,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           var video = document.querySelector('video');
           var playerRoot = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
 
-          // 1. Defensively guarantee <video> and ALL its ancestors up to <body> are 100% visible!
           if (playerRoot) ensureVisible(playerRoot);
           if (video) {
             ensureVisible(video);
@@ -957,7 +1004,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             }
           }
 
-          // 2. Hide every non-video, non-caption child of #movie_player
           if (playerRoot) {
             var children = playerRoot.children;
             for (var i = 0; i < children.length; i++) {
@@ -975,7 +1021,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             }
           }
 
-          // 3. Walk up from <video> to <body> and hide non-caption overlay siblings
           if (video) {
             var cur = video;
             while (cur && cur !== document.body && cur.parentElement) {
@@ -989,7 +1034,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               cur = parent;
             }
 
-            // Hook <video> lifecycle events to crush any pause/end overlays instantaneously
             if (videoHooked !== video) {
               videoHooked = video;
               var pulseClean = function() {
@@ -1005,7 +1049,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             }
           }
 
-          // 4. Lightweight targeted selector sweep (zero expensive full-DOM wildcard walks)
           sweepExplicit(document, video);
         } finally {
           isCleaning = false;
@@ -1017,7 +1060,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         cleanTimer = setTimeout(function() {
           cleanTimer = null;
           cleanEmbedDOM();
-        }, 60);
+        }, 80);
       }
 
       cleanEmbedDOM();
@@ -1059,9 +1102,15 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
         let durationVal = (body["duration"] as? Double) ?? 0
         let currentVal = (body["current"] as? Double) ?? 0
         let stateVal = (body["state"] as? Int) ?? -1
+        let msgVideoId = (body["videoId"] as? String) ?? ""
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
+            // Ignore stale callbacks from a previous video while switching
+            if !msgVideoId.isEmpty && !self.currentVideoID.isEmpty && msgVideoId != self.currentVideoID {
+                return
+            }
+
             switch type {
             case "ready":
                 self.isPlayerReady = true
@@ -1071,7 +1120,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 }
 
             case "buffering":
-                if self.isPlaybackActive {
+                if self.isPlaybackActive && !self.isBuffering {
                     self.isBuffering = true
                 }
 
@@ -1081,11 +1130,11 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                     return
                 }
                 self.isPlayerReady = true
-                self.isPlaying = true
-                self.isBuffering = false
-                self.playbackError = false
-                self.isMuted = mutedVal
-                if durationVal > 0 { self.duration = durationVal }
+                if !self.isPlaying { self.isPlaying = true }
+                if self.isBuffering { self.isBuffering = false }
+                if self.playbackError { self.playbackError = false }
+                if self.isMuted != mutedVal { self.isMuted = mutedVal }
+                if durationVal > 0 { self.timeline.duration = durationVal }
                 self.loadingSafetyTask?.cancel()
                 if self.isStartingPlayback {
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -1094,19 +1143,24 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 }
 
             case "paused":
-                self.isPlaying = false
-                self.isBuffering = false
+                if self.isPlaying { self.isPlaying = false }
+                if self.isBuffering { self.isBuffering = false }
 
             case "unmuted":
-                self.isMuted = false
+                if self.isMuted { self.isMuted = false }
 
             case "tick":
                 guard self.isPlaybackActive else { return }
-                if durationVal > 0 { self.duration = durationVal }
-                if currentVal >= 0 { self.currentTime = currentVal }
+                // Only updates isolated `timeline` — zero re-renders of KidsPlayerOverlay!
+                if durationVal > 0 && abs(self.timeline.duration - durationVal) >= 0.5 {
+                    self.timeline.duration = durationVal
+                }
+                if currentVal >= 0 && abs(self.timeline.currentTime - currentVal) >= 0.25 {
+                    self.timeline.currentTime = currentVal
+                }
                 if stateVal == 1 {
-                    self.isPlaying = true
-                    self.isBuffering = false
+                    if !self.isPlaying { self.isPlaying = true }
+                    if self.isBuffering { self.isBuffering = false }
                     if self.isStartingPlayback {
                         self.loadingSafetyTask?.cancel()
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -1114,8 +1168,8 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                         }
                     }
                 } else if stateVal == 2 {
-                    self.isPlaying = false
-                    self.isBuffering = false
+                    if self.isPlaying { self.isPlaying = false }
+                    if self.isBuffering { self.isBuffering = false }
                 }
                 let intSec = Int(currentVal)
                 if intSec > 0 && abs(intSec - self.lastSavedProgressSecond) >= 5 {
@@ -1185,13 +1239,12 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
     }
 }
 
-// MARK: - Hidden 1x1 Warmup Anchor (Keeps WKWebView Pre-Warmed in Live Window Without Playing)
+// MARK: - In-Bounds 320x180 Warmup Anchor (Keeps WKWebView Pre-Warmed Without WebKit Throttling)
 
 struct PersistentPlayerWarmupAnchor: UIViewRepresentable {
     let seedVideoId: String?
 
     func makeUIView(context: Context) -> UIView {
-        // Use a real 320x180 off-screen frame so YouTube's embed API passes its minimum-viewport readiness check
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         host.isUserInteractionEnabled = false
         host.backgroundColor = .clear
@@ -1204,16 +1257,13 @@ struct PersistentPlayerWarmupAnchor: UIViewRepresentable {
     }
 }
 
-// MARK: - Persistent Player Viewport Slot (Moves Pre-Warmed WKWebView Instantly Into Frame)
+// MARK: - Persistent Player Viewport Slot (Zero-Redundant-Update Wrapper)
 
 private struct PersistentYouTubePlayerViewport: UIViewRepresentable {
     let engine: PersistentYouTubePlayerEngine
 
     func makeUIView(context: Context) -> PlayerViewportContainerView {
         let container = PlayerViewportContainerView(frame: .zero)
-        container.onBoundsChanged = { [weak engine] in
-            engine?.syncViewportInJS()
-        }
         engine.attachViewport(container)
         return container
     }
@@ -1227,75 +1277,228 @@ private struct PersistentYouTubePlayerViewport: UIViewRepresentable {
     }
 }
 
-// MARK: - Seamless Adaptive Player Overlay (Instant Play + Native Kids Controls + Zero YouTube Clutter)
+// MARK: - Isolated Bottom Scrubber Bar (ONLY View Observing 500ms Timeline Ticks!)
+
+private struct NativePlayerScrubberBar: View {
+    @ObservedObject var timeline: PlayerTimelineState
+    let accent: Color
+    let isLandscape: Bool
+    let isMuted: Bool
+    let captionsEnabled: Bool
+    let hPad: CGFloat
+    let bottomPad: CGFloat
+    @Binding var isScrubbing: Bool
+    let onBeginScrub: () -> Void
+    let onEndScrub: (Double) -> Void
+    let onToggleMute: () -> Void
+    let onToggleCaptions: () -> Void
+    let onToggleOrientation: () -> Void
+
+    @State private var scrubPreviewTime: Double = 0
+
+    var body: some View {
+        let displayCurrent = isScrubbing ? scrubPreviewTime : timeline.currentTime
+        let totalDur = max(timeline.duration, 1)
+        let progress = min(1, max(0, displayCurrent / totalDur))
+
+        VStack(spacing: 6) {
+            GeometryReader { trackGeo in
+                let tw = max(1, trackGeo.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.32))
+                        .frame(height: isScrubbing ? 6 : 4)
+
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: max(4, tw * progress), height: isScrubbing ? 6 : 4)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: isScrubbing ? 16 : 12, height: isScrubbing ? 16 : 12)
+                        .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
+                        .offset(x: min(max(0, tw * progress - (isScrubbing ? 8 : 6)), tw - (isScrubbing ? 16 : 12)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !isScrubbing {
+                                isScrubbing = true
+                                onBeginScrub()
+                            }
+                            let ratio = min(1, max(0, value.location.x / tw))
+                            scrubPreviewTime = ratio * totalDur
+                        }
+                        .onEnded { value in
+                            let ratio = min(1, max(0, value.location.x / tw))
+                            let target = ratio * totalDur
+                            isScrubbing = false
+                            onEndScrub(target)
+                        }
+                )
+            }
+            .frame(height: 22)
+
+            HStack(spacing: 10) {
+                Text("\(Self.formatTime(displayCurrent)) / \(Self.formatTime(timeline.duration))")
+                    .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.95))
+
+                Spacer()
+
+                Button(action: onToggleMute) {
+                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(isMuted ? accent : .white)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onToggleCaptions) {
+                    Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.88))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onToggleOrientation) {
+                    Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, hPad)
+        .padding(.bottom, bottomPad)
+    }
+
+    private static func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds > 0 else { return "0:00" }
+        let total = Int(seconds)
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+// MARK: - Seamless Adaptive Player + YouTube-Style Swipe-Down Floating Bottom-Right Mini-Player
 
 struct KidsPlayerOverlay: View {
     let video: ManagedVideo
     @ObservedObject var store: KidsTubeStore
+    let containerSize: CGSize
+    let safeAreaInsets: EdgeInsets
+    let bottomDockVisible: Bool
+    let isPad: Bool
+
     @ObservedObject private var engine = PersistentYouTubePlayerEngine.shared
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var cachedRelatedVideos: [ManagedVideo] = []
     @State private var showControls = false
     @State private var showUpNextDrawer = false
     @State private var drawerDragOffset: CGFloat = 0
     @State private var isScrubbing = false
-    @State private var scrubPreviewTime: Double = 0
     @State private var skipFeedbackText: String? = nil
     @State private var skipFeedbackIsRight = true
     @State private var controlsAutoHideTask: Task<Void, Never>? = nil
     @State private var skipFeedbackTask: Task<Void, Never>? = nil
 
+    // Interactive Swipe-Down to Minimize & Mini-Player Drag State
+    @State private var minimizeDragY: CGFloat = 0
+    @State private var miniPlayerDrag: CGSize = .zero
+
     private var accent: Color { store.festiveTheme.readableAccentColor(for: colorScheme) }
 
-    // Smart related approved videos: same channel & category first, then same category, then same channel
-    private var relatedVideos: [ManagedVideo] {
-        let pool = store.approvedVideosForActiveChild.filter { $0.id != video.id }
-        let currentCats = Set(video.categories)
-        let scored = pool.map { candidate -> (video: ManagedVideo, score: Int) in
-            var score = 0
-            if candidate.channelId == video.channelId { score += 3 }
-            if !currentCats.isDisjoint(with: candidate.categories) { score += 4 }
-            return (candidate, score)
-        }
-        return scored
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return lhs.video.publishedText > rhs.video.publishedText
-            }
-            .prefix(15)
-            .map { $0.video }
-    }
-
     var body: some View {
-        GeometryReader { geo in
-            let safeW = max(1, geo.size.width)
-            let safeH = max(1, geo.size.height)
-            let isLandscape = safeW > safeH
-            let topBarHeight: CGFloat = 52
-            let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
-            let fullScreenWidth = max(1, safeW + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing)
-            let fullScreenHeight = max(1, safeH + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-            let landscapeHorizontalOffset = (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2.0
-            let currentRelated = relatedVideos
-            let hudVisible = showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering)
+        let safeW = max(1, containerSize.width)
+        let safeH = max(1, containerSize.height)
+        let isLandscape = safeW > safeH
+        let isMinimized = store.isPlayerMinimized
+        let topBarHeight: CGFloat = 52
+        let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
+        let fullScreenWidth = max(1, safeW + safeAreaInsets.leading + safeAreaInsets.trailing)
+        let fullScreenHeight = max(1, safeH + safeAreaInsets.top + safeAreaInsets.bottom)
+        let landscapeHorizontalOffset = (safeAreaInsets.trailing - safeAreaInsets.leading) / 2.0
 
-            ZStack(alignment: .top) {
-                Color.black.ignoresSafeArea()
+        // Floating Mini-Player Geometry (16:9 Docked Bottom-Right Like YouTube!)
+        let miniW: CGFloat = isPad ? 256 : min(180, safeW * 0.46)
+        let miniH: CGFloat = miniW * 9.0 / 16.0
+        let miniMarginRight: CGFloat = isPad ? 18 : 12
+        let miniMarginBottom: CGFloat = bottomDockVisible ? 78 : (isPad ? 20 : 16)
+        let miniX: CGFloat = safeW - miniW - miniMarginRight
+        let miniY: CGFloat = max(topBarHeight, safeH - miniH - miniMarginBottom)
 
-                // 1. Portrait Details & Vertical Related Videos List
+        // Smooth live drag interpolation when swiping video down to minimize
+        let dragProgress: CGFloat = (!isMinimized && !isLandscape)
+            ? min(1, max(0, minimizeDragY / 260.0))
+            : 0
+
+        let activeWidth: CGFloat = {
+            if isMinimized { return miniW }
+            if isLandscape { return fullScreenWidth }
+            return safeW - (safeW - miniW) * dragProgress * 0.42
+        }()
+
+        let activeHeight: CGFloat = {
+            if isMinimized { return miniH }
+            if isLandscape { return fullScreenHeight }
+            return activeWidth * 9.0 / 16.0
+        }()
+
+        let activeOffsetX: CGFloat = {
+            if isMinimized { return miniX + miniPlayerDrag.width }
+            if isLandscape { return landscapeHorizontalOffset }
+            return (safeW - activeWidth) * dragProgress
+        }()
+
+        let activeOffsetY: CGFloat = {
+            if isMinimized { return miniY + miniPlayerDrag.height }
+            if isLandscape { return -safeAreaInsets.top }
+            return topBarHeight + minimizeDragY
+        }()
+
+        let activeCornerRadius: CGFloat = isMinimized ? 14 : (isLandscape ? 0 : dragProgress * 14)
+        let expandedChromeOpacity: Double = isMinimized ? 0 : Double(max(0, 1.0 - dragProgress * 1.45))
+        let hudVisible = !isMinimized && (showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering))
+
+        ZStack(alignment: .topLeading) {
+            // 1. Background & Portrait Details — NOT mounted when minimized so entire screen behind mini-player is 100% interactive!
+            if !isMinimized {
+                Color.black
+                    .ignoresSafeArea()
+                    .opacity(expandedChromeOpacity)
+                    .allowsHitTesting(dragProgress < 0.5)
+
                 if !isLandscape {
-                    portraitBody(topOffset: topBarHeight + portraitPlayerHeight, related: currentRelated)
-                        .transition(.opacity)
+                    portraitBody(topOffset: topBarHeight + portraitPlayerHeight, related: cachedRelatedVideos)
+                        .frame(width: safeW, height: safeH, alignment: .top)
+                        .opacity(expandedChromeOpacity)
 
                     portraitTopBar
-                        .frame(height: topBarHeight)
+                        .frame(width: safeW, height: topBarHeight)
+                        .opacity(expandedChromeOpacity)
                 }
+            }
 
-                // 2. SINGLE PERSISTENT PRE-WARMED PLAYER VIEWPORT + NATIVE TOUCH & HUD CONTROLS
-                ZStack {
-                    PersistentYouTubePlayerViewport(engine: engine)
+            // 2. SINGLE PERSISTENT PLAYER VIEWPORT — Smoothly Morphs Between Fullscreen, Portrait & Bottom-Right Mini-Player!
+            ZStack {
+                PersistentYouTubePlayerViewport(engine: engine)
 
-                    // Native Gesture Layer (iOS 15+ Safe: Left/Center/Right Double-Tap + Single-Tap HUD + Landscape Swipe)
+                if isMinimized {
+                    // Compact YouTube-Style Mini-Player Overlay (Tap/Swipe-Up = Expand, Play/Pause, Close ✕, Swipe Down/Right = Close)
+                    miniPlayerOverlay
+                } else {
+                    // Expanded Gesture Layer (Symmetric Double-Tap -10s / Play / +10s + Single-Tap HUD + Portrait Swipe-Down Minimize + Landscape Drawer)
                     HStack(spacing: 0) {
                         Color.clear
                             .contentShape(Rectangle())
@@ -1327,13 +1530,29 @@ struct KidsPlayerOverlay: View {
                             }
                     }
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 24)
+                        DragGesture(minimumDistance: 18)
+                            .onChanged { value in
+                                guard !isLandscape, !isScrubbing else { return }
+                                if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) * 1.15 {
+                                    minimizeDragY = min(value.translation.height, safeH * 0.65)
+                                }
+                            }
                             .onEnded { value in
-                                guard isLandscape, abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
-                                if value.translation.height < -32 && !currentRelated.isEmpty {
-                                    openLandscapeDrawer()
-                                } else if value.translation.height > 32 && showUpNextDrawer {
-                                    closeLandscapeDrawer()
+                                if isLandscape {
+                                    guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
+                                    if value.translation.height < -32 && !cachedRelatedVideos.isEmpty {
+                                        openLandscapeDrawer()
+                                    } else if value.translation.height > 32 && showUpNextDrawer {
+                                        closeLandscapeDrawer()
+                                    }
+                                } else {
+                                    if minimizeDragY > 78 || value.predictedEndTranslation.height > 170 {
+                                        minimizeToCorner()
+                                    } else if minimizeDragY > 0 {
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                            minimizeDragY = 0
+                                        }
+                                    }
                                 }
                             }
                     )
@@ -1408,9 +1627,9 @@ struct KidsPlayerOverlay: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                if !currentRelated.isEmpty {
+                                if !cachedRelatedVideos.isEmpty {
                                     Button {
-                                        playNextRelated(from: currentRelated)
+                                        playNextRelated()
                                     } label: {
                                         Text(store.language == .vi ? "Video tiếp theo" : "Next Video")
                                             .font(.system(.caption, design: .rounded).weight(.bold))
@@ -1429,61 +1648,169 @@ struct KidsPlayerOverlay: View {
                         .background(Color.black.opacity(0.75))
                     }
 
-                    // Clean Native SwiftUI Video Controls HUD (Zero YouTube Logo, Zero "Video khác"!)
-                    if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer {
+                    // Symmetrical Native SwiftUI Video Controls HUD
+                    if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer && minimizeDragY < 8 {
                         nativePlayerControlsHUD(
                             isLandscape: isLandscape,
-                            hasNext: !currentRelated.isEmpty,
-                            onNext: { playNextRelated(from: currentRelated) },
-                            insets: geo.safeAreaInsets
+                            hasNext: !cachedRelatedVideos.isEmpty,
+                            onNext: { playNextRelated() },
+                            insets: safeAreaInsets
                         )
                         .transition(.opacity)
                     }
                 }
-                .frame(
-                    width: isLandscape ? fullScreenWidth : safeW,
-                    height: isLandscape ? fullScreenHeight : portraitPlayerHeight
-                )
-                .offset(
-                    x: isLandscape ? landscapeHorizontalOffset : 0,
-                    y: isLandscape ? -geo.safeAreaInsets.top : topBarHeight
-                )
-                .zIndex(2)
-
-                // 3. Landscape Fullscreen Top Bar (Synced With HUD) + Swipe-Up Related Videos Drawer
-                if isLandscape {
-                    landscapeFullscreenOverlay(
-                        related: currentRelated,
-                        showTopBar: hudVisible || showUpNextDrawer
+            }
+            .frame(width: activeWidth, height: activeHeight)
+            .clipShape(RoundedRectangle(cornerRadius: activeCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: activeCornerRadius, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: store.festiveTheme.cardBorderColors(for: colorScheme),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isMinimized ? 2.0 : 0
                     )
-                    .frame(width: safeW, height: safeH)
-                    .zIndex(5)
-                }
+            )
+            .shadow(color: Color.black.opacity(isMinimized ? 0.42 : 0), radius: 14, y: 6)
+            .offset(x: activeOffsetX, y: activeOffsetY)
+            .zIndex(2)
+
+            // 3. Landscape Fullscreen Top Bar + Swipe-Up Related Videos Drawer
+            if !isMinimized && isLandscape {
+                landscapeFullscreenOverlay(
+                    related: cachedRelatedVideos,
+                    showTopBar: hudVisible || showUpNextDrawer
+                )
+                .frame(width: safeW, height: safeH)
+                .zIndex(5)
             }
-            .frame(width: safeW, height: safeH, alignment: .top)
-            .onAppear {
-                wireEngineCallbacks()
-                startPlayback(for: video)
+        }
+        .frame(width: safeW, height: safeH, alignment: .topLeading)
+        .onAppear {
+            refreshRelatedVideos()
+            wireEngineCallbacks()
+            startPlayback(for: video)
+        }
+        .onChange(of: video.id) { _ in
+            refreshRelatedVideos()
+            wireEngineCallbacks()
+            startPlayback(for: video)
+        }
+        .onChange(of: isLandscape) { landscapeNow in
+            if !landscapeNow {
+                showUpNextDrawer = false
+                drawerDragOffset = 0
             }
-            .onChange(of: video.id) { _ in
-                wireEngineCallbacks()
-                startPlayback(for: video)
-            }
-            .onChange(of: isLandscape) { landscapeNow in
-                engine.syncViewportInJS()
-                if !landscapeNow {
-                    showUpNextDrawer = false
-                    drawerDragOffset = 0
-                }
-            }
-            .onDisappear {
-                controlsAutoHideTask?.cancel()
-                skipFeedbackTask?.cancel()
-            }
+        }
+        .onDisappear {
+            controlsAutoHideTask?.cancel()
+            skipFeedbackTask?.cancel()
         }
     }
 
-    // MARK: - Native SwiftUI Controls HUD (Replaces All YouTube Chrome Cleanly)
+    // MARK: - Floating Bottom-Right Mini-Player Controls (YouTube-Style PiP)
+
+    private var miniPlayerOverlay: some View {
+        ZStack {
+            // Subtle bottom gradient for crisp controls legibility + tap to expand
+            LinearGradient(
+                colors: [Color.black.opacity(0.28), Color.clear, Color.black.opacity(0.55)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                expandFromMiniPlayer()
+            }
+
+            VStack {
+                HStack {
+                    // Expand Icon Hint (Top-Left)
+                    Button {
+                        expandFromMiniPlayer()
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    // Close Mini-Player Button (Top-Right)
+                    Button {
+                        HapticFeedback.impactLight()
+                        miniPlayerDrag = .zero
+                        store.closePlayer()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(6)
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    // Play / Pause Directly on Mini-Player
+                    Button {
+                        HapticFeedback.impactLight()
+                        engine.togglePlayPause()
+                    } label: {
+                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 12, weight: .black))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(video.title)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    miniPlayerDrag = value.translation
+                }
+                .onEnded { value in
+                    if value.translation.height < -42 || value.predictedEndTranslation.height < -110 {
+                        // Swipe UP -> Expand back to full player!
+                        expandFromMiniPlayer()
+                    } else if value.translation.width > 60 || value.translation.height > 60 || value.predictedEndTranslation.width > 130 {
+                        // Swipe RIGHT or DOWN -> Dismiss & stop video!
+                        HapticFeedback.impactLight()
+                        miniPlayerDrag = .zero
+                        store.closePlayer()
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            miniPlayerDrag = .zero
+                        }
+                    }
+                }
+        )
+    }
+
+    // MARK: - Perfectly Symmetrical Native SwiftUI Controls HUD (Dead-Center Play/Pause!)
 
     private func nativePlayerControlsHUD(
         isLandscape: Bool,
@@ -1491,14 +1818,14 @@ struct KidsPlayerOverlay: View {
         onNext: @escaping () -> Void,
         insets: EdgeInsets
     ) -> some View {
-        let displayCurrent = isScrubbing ? scrubPreviewTime : engine.currentTime
-        let totalDur = max(engine.duration, 1)
-        let progress = min(1, max(0, displayCurrent / totalDur))
         let hPad: CGFloat = isLandscape ? max(22, max(insets.leading, insets.trailing) + 14) : 14
         let bottomPad: CGFloat = isLandscape ? max(16, insets.bottom + 10) : 10
+        let sideBtnSize: CGFloat = isLandscape ? 40 : 34
+        let skipBtnSize: CGFloat = isLandscape ? 46 : 40
+        let playBtnSize: CGFloat = isLandscape ? 62 : 54
+        let spacing: CGFloat = isLandscape ? 24 : 16
 
         return ZStack {
-            // Subtle dark scrim for crisp button contrast (tapping scrim hides HUD immediately)
             LinearGradient(
                 colors: [Color.black.opacity(0.36), Color.black.opacity(0.24), Color.black.opacity(0.68)],
                 startPoint: .top,
@@ -1513,16 +1840,31 @@ struct KidsPlayerOverlay: View {
                 }
             }
 
-            // Center Playback Cluster: -10s | Play/Pause | +10s | Next
-            HStack(spacing: isLandscape ? 32 : 22) {
+            // Strictly Symmetrical 5-Slot Row: [Restart] [-10s] [Play/Pause] [+10s] [Next]
+            // Guarantees Play/Pause is mathematically centered at 50% horizontal width!
+            HStack(spacing: spacing) {
+                Button {
+                    HapticFeedback.selectionChanged()
+                    engine.restartVideo()
+                    scheduleAutoHideControls()
+                } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: isLandscape ? 15 : 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: sideBtnSize, height: sideBtnSize)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     triggerSkip(seconds: -10, isRight: false)
                     scheduleAutoHideControls()
                 } label: {
                     Image(systemName: "gobackward.10")
-                        .font(.system(size: isLandscape ? 22 : 19, weight: .bold))
+                        .font(.system(size: isLandscape ? 21 : 18, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: isLandscape ? 48 : 42, height: isLandscape ? 48 : 42)
+                        .frame(width: skipBtnSize, height: skipBtnSize)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
                 }
@@ -1530,20 +1872,21 @@ struct KidsPlayerOverlay: View {
 
                 Button {
                     HapticFeedback.impactLight()
+                    let willPlay = !engine.isPlaying
                     engine.togglePlayPause()
-                    if engine.isPlaying {
+                    if willPlay {
                         scheduleAutoHideControls()
                     } else {
                         controlsAutoHideTask?.cancel()
                     }
                 } label: {
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: isLandscape ? 28 : 24, weight: .black))
+                        .font(.system(size: isLandscape ? 27 : 23, weight: .black))
                         .foregroundStyle(.white)
                         .offset(x: engine.isPlaying ? 0 : 2)
-                        .frame(width: isLandscape ? 64 : 56, height: isLandscape ? 64 : 56)
-                        .background(Color.black.opacity(0.55))
-                        .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.2))
+                        .frame(width: playBtnSize, height: playBtnSize)
+                        .background(Color.black.opacity(0.56))
+                        .overlay(Circle().stroke(Color.white.opacity(0.38), lineWidth: 1.2))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -1553,9 +1896,9 @@ struct KidsPlayerOverlay: View {
                     scheduleAutoHideControls()
                 } label: {
                     Image(systemName: "goforward.10")
-                        .font(.system(size: isLandscape ? 22 : 19, weight: .bold))
+                        .font(.system(size: isLandscape ? 21 : 18, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: isLandscape ? 48 : 42, height: isLandscape ? 48 : 42)
+                        .frame(width: skipBtnSize, height: skipBtnSize)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
                 }
@@ -1567,110 +1910,53 @@ struct KidsPlayerOverlay: View {
                         onNext()
                     } label: {
                         Image(systemName: "forward.end.fill")
-                            .font(.system(size: isLandscape ? 17 : 15, weight: .bold))
+                            .font(.system(size: isLandscape ? 15 : 13, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: isLandscape ? 42 : 36, height: isLandscape ? 42 : 36)
+                            .frame(width: sideBtnSize, height: sideBtnSize)
                             .background(Color.black.opacity(0.45))
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: sideBtnSize, height: sideBtnSize)
                 }
             }
 
-            // Bottom Native Scrubber Bar + Mute + CC + Rotate Fullscreen
+            // Isolated Bottom Scrubber Bar (ONLY this subview re-renders on 500ms ticks!)
             VStack {
                 Spacer()
-
-                VStack(spacing: 6) {
-                    // Interactive Draggable Scrubber Track
-                    GeometryReader { trackGeo in
-                        let tw = max(1, trackGeo.size.width)
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.32))
-                                .frame(height: isScrubbing ? 6 : 4)
-
-                            Capsule()
-                                .fill(accent)
-                                .frame(width: max(4, tw * progress), height: isScrubbing ? 6 : 4)
-
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: isScrubbing ? 16 : 12, height: isScrubbing ? 16 : 12)
-                                .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
-                                .offset(x: min(max(0, tw * progress - (isScrubbing ? 8 : 6)), tw - (isScrubbing ? 16 : 12)))
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    controlsAutoHideTask?.cancel()
-                                    isScrubbing = true
-                                    let ratio = min(1, max(0, value.location.x / tw))
-                                    scrubPreviewTime = ratio * totalDur
-                                }
-                                .onEnded { value in
-                                    let ratio = min(1, max(0, value.location.x / tw))
-                                    let target = ratio * totalDur
-                                    isScrubbing = false
-                                    engine.seek(to: target)
-                                    scheduleAutoHideControls()
-                                }
-                        )
+                NativePlayerScrubberBar(
+                    timeline: engine.timeline,
+                    accent: accent,
+                    isLandscape: isLandscape,
+                    isMuted: engine.isMuted,
+                    captionsEnabled: engine.captionsEnabled,
+                    hPad: hPad,
+                    bottomPad: bottomPad,
+                    isScrubbing: $isScrubbing,
+                    onBeginScrub: {
+                        controlsAutoHideTask?.cancel()
+                    },
+                    onEndScrub: { target in
+                        engine.seek(to: target)
+                        scheduleAutoHideControls()
+                    },
+                    onToggleMute: {
+                        HapticFeedback.selectionChanged()
+                        engine.toggleMute()
+                        scheduleAutoHideControls()
+                    },
+                    onToggleCaptions: {
+                        HapticFeedback.selectionChanged()
+                        engine.toggleCaptions()
+                        scheduleAutoHideControls()
+                    },
+                    onToggleOrientation: {
+                        HapticFeedback.selectionChanged()
+                        requestOrientation(landscape: !isLandscape)
+                        scheduleAutoHideControls()
                     }
-                    .frame(height: 22)
-
-                    // Time Labels & Right Utility Icons (Zero YouTube Logo!)
-                    HStack(spacing: 10) {
-                        Text("\(Self.formatTime(displayCurrent)) / \(Self.formatTime(engine.duration))")
-                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.95))
-
-                        Spacer()
-
-                        // Mute / Unmute Button
-                        Button {
-                            HapticFeedback.selectionChanged()
-                            engine.toggleMute()
-                            scheduleAutoHideControls()
-                        } label: {
-                            Image(systemName: engine.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(engine.isMuted ? accent : .white)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-
-                        // Captions Toggle Button
-                        Button {
-                            HapticFeedback.selectionChanged()
-                            engine.toggleCaptions()
-                            scheduleAutoHideControls()
-                        } label: {
-                            Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(engine.captionsEnabled ? accent : .white.opacity(0.88))
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-
-                        // Portrait <-> Landscape Fullscreen Toggle Button
-                        Button {
-                            HapticFeedback.selectionChanged()
-                            requestOrientation(landscape: !isLandscape)
-                            scheduleAutoHideControls()
-                        } label: {
-                            Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, hPad)
-                .padding(.bottom, bottomPad)
+                )
             }
         }
     }
@@ -1678,19 +1964,32 @@ struct KidsPlayerOverlay: View {
     // MARK: - Portrait Chrome & Vertical Related List
 
     private var portraitTopBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            // Minimize to Corner Mini-Player Button (Chevron Down like YouTube!)
             Button {
-                engine.stopAndPark()
+                minimizeToCorner()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 14, weight: .black))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.14))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            // Close Player Completely
+            Button {
                 store.closePlayer()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                     Text(store.language == .vi ? "Quay lại" : "Back")
                         .font(.system(.subheadline, design: .rounded).weight(.bold))
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
                 .background(Color.white.opacity(0.14))
                 .foregroundStyle(.white)
                 .clipShape(Capsule())
@@ -1721,13 +2020,13 @@ struct KidsPlayerOverlay: View {
                 Image(systemName: store.isFavorite(video.id) ? "heart.fill" : "heart")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(store.isFavorite(video.id) ? accent : .white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
     }
 
     private var unmutePillButton: some View {
@@ -1854,7 +2153,6 @@ struct KidsPlayerOverlay: View {
                     HStack(spacing: 10) {
                         Button {
                             showUpNextDrawer = false
-                            engine.stopAndPark()
                             store.closePlayer()
                         } label: {
                             HStack(spacing: 5) {
@@ -2045,13 +2343,52 @@ struct KidsPlayerOverlay: View {
 
     // MARK: - Helpers
 
+    private func refreshRelatedVideos() {
+        let pool = store.approvedVideosForActiveChild.filter { $0.id != video.id }
+        let currentCats = Set(video.categories)
+        let scored = pool.map { candidate -> (video: ManagedVideo, score: Int) in
+            var score = 0
+            if candidate.channelId == video.channelId { score += 3 }
+            if !currentCats.isDisjoint(with: candidate.categories) { score += 4 }
+            return (candidate, score)
+        }
+        cachedRelatedVideos = scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.video.publishedText > rhs.video.publishedText
+            }
+            .prefix(15)
+            .map { $0.video }
+    }
+
+    private func minimizeToCorner() {
+        HapticFeedback.impactLight()
+        controlsAutoHideTask?.cancel()
+        showControls = false
+        showUpNextDrawer = false
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            minimizeDragY = 0
+            miniPlayerDrag = .zero
+            store.isPlayerMinimized = true
+        }
+    }
+
+    private func expandFromMiniPlayer() {
+        HapticFeedback.selectionChanged()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            miniPlayerDrag = .zero
+            minimizeDragY = 0
+            store.isPlayerMinimized = false
+        }
+    }
+
     private func wireEngineCallbacks() {
         engine.onSaveProgress = { vid, sec in
             store.updatePlaybackProgress(videoId: vid, positionSeconds: sec, completed: false)
         }
         engine.onVideoEnded = { vid in
             store.updatePlaybackProgress(videoId: vid, positionSeconds: 0, completed: true)
-            playNextRelated(from: relatedVideos)
+            playNextRelated()
         }
     }
 
@@ -2151,23 +2488,11 @@ struct KidsPlayerOverlay: View {
         }
     }
 
-    private func playNextRelated(from list: [ManagedVideo]) {
-        if let first = list.first {
+    private func playNextRelated() {
+        if let first = cachedRelatedVideos.first {
             store.playVideo(first)
         } else {
             store.playNextApprovedVideo(after: video)
         }
-    }
-
-    private static func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite && seconds > 0 else { return "0:00" }
-        let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
-        }
-        return String(format: "%d:%02d", m, s)
     }
 }

@@ -37,6 +37,7 @@ final class KidsTubeStore: ObservableObject {
 
     // Active Playback & Live Timer State
     @Published var activeVideo: ManagedVideo? = nil
+    @Published var isPlayerMinimized: Bool = false
     @Published var activeResumeSeconds: Int = 0
     @Published var isTimeLimitLocked: Bool = false
     @Published var timeLockReason: String = ""
@@ -824,9 +825,20 @@ final class KidsTubeStore: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
 
+        // If tapping the exact video currently playing in the floating mini-player, expand smoothly without restarting!
+        if activeVideo?.id == video.id {
+            if isPlayerMinimized {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    isPlayerMinimized = false
+                }
+            }
+            return
+        }
+
         let histKey = "\(activeChild.id)_\(video.id)"
         let resumeSec = history.first(where: { $0.id == histKey })?.lastPositionSeconds ?? 0
         activeResumeSeconds = resumeSec
+        isPlayerMinimized = false
         // Kick off pre-warmed engine SYNCHRONOUSLY inside tap gesture (zero SwiftUI layout wait!)
         PersistentYouTubePlayerEngine.shared.play(videoId: video.id, startSeconds: resumeSec)
         activeVideo = video
@@ -835,9 +847,23 @@ final class KidsTubeStore: ObservableObject {
 
     func closePlayer() {
         PersistentYouTubePlayerEngine.shared.stopAndPark()
+        isPlayerMinimized = false
         activeVideo = nil
         unsavedWatchTickCounter = 0
         flushSaveNow()
+    }
+
+    func pullToRefreshFeed() {
+        let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
+        if syncConfig.autoSyncEnabled {
+            triggerManualFamilySync()
+        }
+        if targets.isEmpty {
+            rebuildDerivedCache()
+            showToast(language == .vi ? "Đã làm mới danh sách video." : "Video feed refreshed.", isError: false)
+        } else {
+            syncAllApprovedChannels(silent: false)
+        }
     }
 
     func playNextApprovedVideo(after current: ManagedVideo) {
@@ -960,6 +986,8 @@ final class KidsTubeStore: ObservableObject {
             timeLockReason = nextReason
         }
         if nextLocked && activeVideo != nil {
+            PersistentYouTubePlayerEngine.shared.stopAndPark()
+            isPlayerMinimized = false
             activeVideo = nil
         }
     }

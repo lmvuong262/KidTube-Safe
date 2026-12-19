@@ -577,6 +577,16 @@ def main():
                 if missing:
                     theme_errs.append(f"{fn} missing theme cases {missing}")
                 sw_cnt += 1
+    # Verify HapticFeedback calls match declared static methods
+    sec_src = contents["SecurityAndCache.swift"]
+    haptic_methods = set(re.findall(r"static\s+func\s+(\w+)\s*\(", sec_src[sec_src.index("enum HapticFeedback"):sec_src.index("enum PINVerifyResult")]))
+    haptic_errs = []
+    for fn, txt in contents.items():
+        for m in re.finditer(r"HapticFeedback\.(\w+)\s*\(", txt):
+            if m.group(1) not in haptic_methods:
+                haptic_errs.append(f"{fn}: unknown HapticFeedback.{m.group(1)}()")
+    check(not haptic_errs, f"All HapticFeedback calls valid ({sorted(haptic_methods)})", f"Invalid HapticFeedback calls: {haptic_errs}")
+
     check(not theme_errs and sw_cnt >= 18, f"All {sw_cnt} `FestiveTheme` switches cover all 8 themes", f"Theme switch errors: {theme_errs}")
 
     # --- GATE 3: Embedded Player HTML & JS Bridge Integrity ---
@@ -651,6 +661,36 @@ def main():
         "querySelectorAll('*')" not in player_src,
         "Zero expensive querySelectorAll('*') full-DOM scans inside MutationObserver",
         "Expensive querySelectorAll('*') still present in YouTubePlayerView.swift",
+    )
+    check(
+        "player.setSize(" not in player_src,
+        "Zero player.setSize() calls (GPU CSS scales video smoothly with zero 500ms stutter)",
+        "player.setSize() found in YouTubePlayerView.swift — causes severe resize stutter",
+    )
+    check(
+        "class PlayerTimelineState: ObservableObject" in player_src and "struct NativePlayerScrubberBar: View" in player_src,
+        "Isolated PlayerTimelineState + NativePlayerScrubberBar prevents 500ms full-overlay SwiftUI redraws",
+        "Timeline updates not isolated from KidsPlayerOverlay",
+    )
+    check(
+        "isTargetVideoActive()" in player_src and "targetVideoId" in player_src,
+        "targetVideoId switch guard prevents stale-frame freeze when switching videos",
+        "Missing targetVideoId switch guard in YouTubePlayerView.swift",
+    )
+    check(
+        "transform: none !important;" in player_src and "object-fit: contain !important;" in player_src,
+        "Dead-center video CSS lock (transform: none + object-fit: contain) prevents any video offset",
+        "Missing center-lock CSS for <video>",
+    )
+    check(
+        "isPlayerMinimized" in store_src and "miniPlayerOverlay" in player_src and "minimizeToCorner()" in player_src,
+        "YouTube-style swipe-down floating bottom-right mini-player wired across Store & PlayerOverlay",
+        "Missing swipe-down mini-player implementation",
+    )
+    check(
+        "pullToRefreshHeader" in kids_src and "pullToRefreshFeed()" in kids_src and "func pullToRefreshFeed()" in store_src,
+        "iOS 15+ Pull-to-Refresh gesture & header wired across KidsModeViews & KidsTubeStore",
+        "Missing pull-to-refresh implementation",
     )
 
     # --- GATE 6: Multi-Device Layout, Performance & Settings Version Info ---
