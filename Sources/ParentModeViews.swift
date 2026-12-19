@@ -2608,17 +2608,16 @@ private struct ParentThemesAndSettingsView: View {
 
     private let themeColumns = [
         GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10)
     ]
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                // Card 1: Themes & Appearance (7 Themes Including Superhero + Frame Decorations)
+                // Card 1: Themes & Appearance (Symmetrical 2x4 Grid for All 8 Themes + Frame Decorations)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Label(store.language == .vi ? "Chủ đề & Khung video (7)" : "Themes & Video Frames", systemImage: "paintpalette.fill")
+                        Label(store.language == .vi ? "Chủ đề & Khung video (8)" : "Themes & Video Frames (8)", systemImage: "paintpalette.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.heavy))
                         Spacer()
                         Toggle("", isOn: Binding(
@@ -2637,38 +2636,55 @@ private struct ParentThemesAndSettingsView: View {
                             let selected = store.festiveTheme == theme
                             Button {
                                 HapticFeedback.selectionChanged()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                                     store.setFestiveTheme(theme)
                                 }
                             } label: {
                                 ZStack(alignment: .topTrailing) {
-                                    VStack(spacing: 7) {
+                                    HStack(spacing: 10) {
                                         KidsTubeBrandMark(compact: true, theme: theme)
-                                        Text(theme.title(lang: store.language))
-                                            .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(theme.title(lang: store.language))
+                                                .font(.system(size: 13, weight: .heavy, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text(theme.effectLabel(lang: store.language))
+                                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(.white.opacity(0.88))
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
                                     }
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 11)
                                     .background(
-                                        LinearGradient(
-                                            colors: theme.previewGradientColors,
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
+                                        ZStack {
+                                            LinearGradient(
+                                                colors: theme.previewGradientColors,
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.20), Color.clear],
+                                                startPoint: .top,
+                                                endPoint: .center
+                                            )
+                                        }
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .stroke(selected ? Color.primary : Color.clear, lineWidth: 2.2)
+                                            .stroke(selected ? Color.primary : Color.white.opacity(0.18), lineWidth: selected ? 2.4 : 0.8)
                                     )
+                                    .shadow(color: theme.accentColor.opacity(selected ? 0.34 : 0.14), radius: selected ? 6 : 3, y: 2)
 
                                     if selected {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.caption)
                                             .foregroundStyle(.white)
-                                            .padding(5)
+                                            .shadow(color: Color.black.opacity(0.25), radius: 2, y: 1)
+                                            .padding(6)
                                     }
                                 }
                             }

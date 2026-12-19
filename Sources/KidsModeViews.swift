@@ -912,8 +912,18 @@ struct KidsTubeRootView: View {
                                 .padding(14)
                                 .frame(maxWidth: .infinity)
                                 .background(Color(uiColor: .systemBackground))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(activeAccent.opacity(store.festiveTheme == .classic ? 0 : 0.22), lineWidth: 1))
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                        .stroke(
+                                            LinearGradient(
+                                                colors: store.festiveTheme.cardBorderColors,
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            ),
+                                            lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3
+                                        )
+                                )
                                 .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
                             }
                             .buttonStyle(.plain)
@@ -1293,14 +1303,7 @@ private struct KidsVideoCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: theme.cardBorderColors,
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: theme == .classic ? 0.5 : 1.3
-                            )
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.6)
                     )
 
                 HStack(alignment: .top, spacing: 9) {
