@@ -1663,9 +1663,22 @@ private struct KidsVideoCard: View {
 
 // MARK: - Child Switcher & Time's Up Screen
 
+private enum ChildProfileEditorRoute: Identifiable {
+    case add
+    case edit(ChildProfile)
+
+    var id: String {
+        switch self {
+        case .add: return "add_new_child"
+        case .edit(let child): return "edit_\(child.id)"
+        }
+    }
+}
+
 private struct ChildProfileSwitcherSheet: View {
     @ObservedObject var store: KidsTubeStore
     @Environment(\.dismiss) private var dismiss
+    @State private var editorRoute: ChildProfileEditorRoute? = nil
 
     var body: some View {
         NavigationView {
@@ -1674,46 +1687,103 @@ private struct ChildProfileSwitcherSheet: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         ForEach(store.children) { child in
                             let selected = child.id == store.activeChild.id
-                            Button {
-                                HapticFeedback.selectionChanged()
-                                store.switchActiveChild(child.id)
-                                dismiss()
-                            } label: {
-                                VStack(spacing: 10) {
-                                    ChildAvatarBadge(child: child, size: 68)
-                                        .shadow(color: ColorHex.color(from: child.avatarColorHex).opacity(0.28), radius: 6, y: 3)
+                            ZStack(alignment: .topTrailing) {
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    store.switchActiveChild(child.id)
+                                    dismiss()
+                                } label: {
+                                    VStack(spacing: 10) {
+                                        ChildAvatarBadge(child: child, size: 68)
+                                            .shadow(color: ColorHex.color(from: child.avatarColorHex).opacity(0.28), radius: 6, y: 3)
 
-                                    Text(child.nickname)
-                                        .font(.system(.headline, design: .rounded).weight(.bold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
+                                        Text(child.nickname)
+                                            .font(.system(.headline, design: .rounded).weight(.bold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
 
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "clock.fill")
-                                            .font(.caption2)
-                                        Text("\(child.dailyLimitMinutes)p")
-                                            .font(.caption.weight(.bold))
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "clock.fill")
+                                                .font(.caption2)
+                                            Text("\(child.dailyLimitMinutes)p")
+                                                .font(.caption.weight(.bold))
+                                        }
+                                        .foregroundStyle(.secondary)
                                     }
-                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 18)
+                                    .padding(.horizontal, 8)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 18)
-                                .padding(.horizontal, 8)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
+
+                                // Quick Edit Avatar / Name Button (Freely Accessible Outside Parent Mode)
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    editorRoute = .edit(child)
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 28, height: 28)
+                                        .background(store.festiveTheme.accentColor)
+                                        .clipShape(Circle())
+                                        .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1)
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                                .padding(9)
                             }
-                            .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
                         }
+
+                        // Quick "+ Thêm bé" Card (Freely Add New Profile Outside Parent Mode)
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            editorRoute = .add
+                        } label: {
+                            VStack(spacing: 10) {
+                                ZStack {
+                                    Circle()
+                                        .fill(store.festiveTheme.accentColor.opacity(0.14))
+                                        .frame(width: 68, height: 68)
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 26, weight: .black))
+                                        .foregroundStyle(store.festiveTheme.accentColor)
+                                }
+
+                                Text(store.language == .vi ? "Thêm bé" : "Add Kid")
+                                    .font(.system(.headline, design: .rounded).weight(.bold))
+                                    .foregroundStyle(store.festiveTheme.accentColor)
+                                    .lineLimit(1)
+
+                                Text(store.language == .vi ? "Tạo hồ sơ mới" : "New profile")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
+                            .padding(.horizontal, 8)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .stroke(
+                                        store.festiveTheme.accentColor.opacity(0.42),
+                                        style: StrokeStyle(lineWidth: 1.8, dash: [6, 5])
+                                    )
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+                        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
                     }
 
                     Text(
                         store.language == .vi
-                            ? "Phụ huynh có thể đổi ảnh Chibi, ảnh từ Thư viện hoặc tên bé trong Chế độ Phụ huynh → Bé."
-                            : "Parents can customize Chibi avatars, Photos, or names in Parent Mode → Kids."
+                            ? "Chạm bút chì để đổi ảnh Chibi, ảnh Thư viện hoặc tên bé — chạm Thêm bé để tạo hồ sơ mới."
+                            : "Tap the pencil icon to edit a profile or tap Add Kid to create a new one."
                     )
                     .font(.system(.caption, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -1730,24 +1800,34 @@ private struct ChildProfileSwitcherSheet: View {
                     Button(store.language == .vi ? "Đóng" : "Close") { dismiss() }
                 }
             }
+            .sheet(item: $editorRoute) { route in
+                switch route {
+                case .add:
+                    ChildProfileEditorSheet(store: store, child: nil)
+                case .edit(let target):
+                    ChildProfileEditorSheet(store: store, child: target)
+                }
+            }
         }
         .navigationViewStyle(.stack)
     }
 }
 
-// MARK: - Child Profile Editor Sheet (Parent-Protected: Photo Library + 3 Chibi Portraits + 12 Cute Icons + Age Band)
+// MARK: - Child Profile Editor & Creator Sheet (Photo Library + 3 Chibi Portraits + 12 Cute Icons + Age Band)
 
 struct ChildProfileEditorSheet: View {
     @ObservedObject var store: KidsTubeStore
-    let child: ChildProfile
+    var child: ChildProfile? = nil
     @Environment(\.dismiss) private var dismiss
 
+    @State private var draftId: String = UUID().uuidString
     @State private var nickname: String = ""
-    @State private var selectedSymbol: String = ""
+    @State private var selectedSymbol: String = "chibi:ProfileChibiBap"
     @State private var selectedHex: String = "FF6B35"
     @State private var selectedAgeBand: String = "6-8"
     @State private var showPhotoPicker = false
 
+    private var isCreating: Bool { child == nil }
     private var accent: Color { store.festiveTheme.accentColor }
 
     private let cuteColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
@@ -1777,14 +1857,17 @@ struct ChildProfileEditorSheet: View {
                         }
                         .buttonStyle(TactileControlButtonStyle())
 
-                        TextField(store.language == .vi ? "Tên bé" : "Child Name", text: $nickname)
-                            .font(.system(.headline, design: .rounded).weight(.bold))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .frame(maxWidth: 260)
+                        TextField(
+                            store.language == .vi ? (isCreating ? "Nhập tên bé (VD: Bé Sóc)" : "Tên bé") : "Child Name",
+                            text: $nickname
+                        )
+                        .font(.system(.headline, design: .rounded).weight(.bold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(maxWidth: 260)
 
                         HStack(spacing: 8) {
                             ForEach(["3-5", "6-8", "9-12"], id: \.self) { band in
@@ -1935,7 +2018,11 @@ struct ChildProfileEditorSheet: View {
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(store.language == .vi ? "Chỉnh sửa hồ sơ bé" : "Edit Child Profile")
+            .navigationTitle(
+                isCreating
+                    ? (store.language == .vi ? "Thêm hồ sơ bé" : "Add Child Profile")
+                    : (store.language == .vi ? "Chỉnh sửa hồ sơ bé" : "Edit Child Profile")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1945,7 +2032,7 @@ struct ChildProfileEditorSheet: View {
                     Button {
                         saveChanges()
                     } label: {
-                        Text(store.language == .vi ? "Lưu" : "Save")
+                        Text(isCreating ? (store.language == .vi ? "Tạo" : "Create") : (store.language == .vi ? "Lưu" : "Save"))
                             .font(.system(.subheadline, design: .rounded).weight(.heavy))
                     }
                     .disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1953,17 +2040,27 @@ struct ChildProfileEditorSheet: View {
             }
             .sheet(isPresented: $showPhotoPicker) {
                 ChildPhotoPicker { pickedImage in
-                    if let savedSymbol = ChildPhotoStorage.saveAvatarPhoto(pickedImage, for: child.id) {
+                    let photoOwnerId = child?.id ?? draftId
+                    if let savedSymbol = ChildPhotoStorage.saveAvatarPhoto(pickedImage, for: photoOwnerId) {
                         HapticFeedback.selectionChanged()
                         selectedSymbol = savedSymbol
                     }
                 }
             }
             .onAppear {
-                nickname = child.nickname
-                selectedSymbol = child.avatarSymbol
-                selectedHex = child.avatarColorHex
-                selectedAgeBand = child.ageBand
+                if let existing = child {
+                    draftId = existing.id
+                    nickname = existing.nickname
+                    selectedSymbol = existing.avatarSymbol
+                    selectedHex = existing.avatarColorHex
+                    selectedAgeBand = existing.ageBand
+                } else {
+                    let nextPreset = ChildProfile.avatarOptions[store.children.count % ChildProfile.avatarOptions.count]
+                    nickname = ""
+                    selectedSymbol = nextPreset.symbol
+                    selectedHex = nextPreset.hex
+                    selectedAgeBand = "6-8"
+                }
             }
         }
         .navigationViewStyle(.stack)
@@ -1972,17 +2069,27 @@ struct ChildProfileEditorSheet: View {
     private func saveChanges() {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var updated = child
-        updated.nickname = trimmed
-        updated.avatarSymbol = selectedSymbol
-        updated.avatarColorHex = selectedHex
-        updated.ageBand = selectedAgeBand
-        store.updateChild(updated)
-        HapticFeedback.selectionChanged()
-        store.showToast(
-            store.language == .vi ? "Đã cập nhật hồ sơ \(trimmed)!" : "Updated \(trimmed)'s profile!",
-            isError: false
-        )
+        if var updated = child {
+            updated.nickname = trimmed
+            updated.avatarSymbol = selectedSymbol
+            updated.avatarColorHex = selectedHex
+            updated.ageBand = selectedAgeBand
+            store.updateChild(updated)
+            HapticFeedback.selectionChanged()
+            store.showToast(
+                store.language == .vi ? "Đã cập nhật hồ sơ \(trimmed)!" : "Updated \(trimmed)'s profile!",
+                isError: false
+            )
+        } else {
+            store.addChildProfile(
+                nickname: trimmed,
+                avatarSymbol: selectedSymbol,
+                avatarHex: selectedHex,
+                ageBand: selectedAgeBand,
+                dailyLimitMinutes: 45
+            )
+            HapticFeedback.selectionChanged()
+        }
         dismiss()
     }
 }

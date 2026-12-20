@@ -706,7 +706,7 @@ def main():
     check("landscapeHorizontalOffset" in player_src, "Notched/Dynamic Island iPhone landscape centering verified", "Missing landscapeHorizontalOffset")
     check("private func rebuildDerivedCache()" in store_src, "O(1) KidsTubeStore derived cache present", "Missing O(1) cache in KidsTubeStore")
     check("encryptAsync(" in contents["FamilySyncEngine.swift"] and "decryptAsync(" in contents["FamilySyncEngine.swift"], "Background AES-256-GCM sync verified", "Sync crypto running on main thread")
-    check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" in parent_src, "Dynamic app version & build metadata displayed in Settings", "Missing version info in ParentModeViews.swift")
+    check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" not in parent_src and "appBuildVersion" not in parent_src, "Clean app version displayed in Settings (Build number cleanly hidden as requested)", "Missing version info or Build info still displayed in ParentModeViews.swift")
 
     # v3.7.0 Regression Gates (6 dedicated checks -> 36/36 total!)
     yt_src = contents["YouTubeService.swift"]
@@ -903,9 +903,9 @@ def main():
     )
     switcher_blk = kids_src[kids_src.index("private struct ChildProfileSwitcherSheet:"):kids_src.index("struct ChildProfileEditorSheet:")]
     check(
-        "ChildProfileEditorSheet(" not in switcher_blk,
-        "Child profile editing strictly protected inside Parent Mode (kids cannot alter profiles)",
-        "Unprotected ChildProfileEditorSheet still exposed inside Kids Mode switcher",
+        "ChildProfileEditorSheet(store: store, child: nil)" in switcher_blk and "ChildProfileEditorSheet(store: store, child: target)" in switcher_blk,
+        "Kids Mode profile switcher freely supports adding & editing child profiles without Parent Mode",
+        "Missing Add/Edit child profile capability in Kids Mode ChildProfileSwitcherSheet",
     )
 
     size_flags = [

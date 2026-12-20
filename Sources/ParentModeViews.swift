@@ -2649,15 +2649,11 @@ private struct ParentThemesAndSettingsView: View {
     private var accent: Color { store.festiveTheme.accentColor }
 
     private var appMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.0"
-    }
-
-    private var appBuildVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "29"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.1"
     }
 
     private var fullVersionLabel: String {
-        "v\(appMarketingVersion) (Build \(appBuildVersion))"
+        "v\(appMarketingVersion)"
     }
 
     private var isCloudActiveNow: Bool {
@@ -3398,7 +3394,7 @@ private struct ParentThemesAndSettingsView: View {
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Card 5: App Version & Build Info (Live Bundle Metadata)
+                // Card 5: App Version Info (Live Bundle Metadata)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 11) {
                         Image("BapBoAvatar")
@@ -3445,12 +3441,6 @@ private struct ParentThemesAndSettingsView: View {
                             title: store.language == .vi ? "Phiên bản" : "Version",
                             value: "v\(appMarketingVersion)",
                             color: accent
-                        )
-                        syncMiniStat(
-                            icon: "hammer.fill",
-                            title: "Build",
-                            value: "#\(appBuildVersion)",
-                            color: .secondary
                         )
                         syncMiniStat(
                             icon: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone",
