@@ -276,13 +276,54 @@ struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
     var lastTimeResetAt: Date? = nil
     var favoriteVideoIDs: [String]
 
+    struct AvatarPreset: Identifiable, Equatable {
+        let id: String
+        let symbolValue: String // "chibi:<AssetName>", "emoji:<Emoji>", or SF Symbol name
+        let labelVi: String
+        let labelEn: String
+        let defaultHex: String
+
+        func label(lang: AppLanguage) -> String {
+            lang == .vi ? labelVi : labelEn
+        }
+    }
+
+    static let chibiOptions: [AvatarPreset] = [
+        AvatarPreset(id: "chibi_bap", symbolValue: "chibi:ProfileChibiBap", labelVi: "Chibi Bắp", labelEn: "Chibi Bắp", defaultHex: "FF6B35"),
+        AvatarPreset(id: "chibi_bo",  symbolValue: "chibi:ProfileChibiBo",  labelVi: "Chibi Bơ",  labelEn: "Chibi Bơ",  defaultHex: "2563EB"),
+        AvatarPreset(id: "chibi_dad", symbolValue: "chibi:ProfileChibiDad", labelVi: "Chibi Bố",  labelEn: "Chibi Dad", defaultHex: "0D9488"),
+        AvatarPreset(id: "chibi_all", symbolValue: "chibi:BapBoAvatar",     labelVi: "Cả nhà",    labelEn: "Family",    defaultHex: "E52D27")
+    ]
+
+    static let cuteIconOptions: [AvatarPreset] = [
+        AvatarPreset(id: "cute_dino",    symbolValue: "emoji:🦖", labelVi: "Khủng long", labelEn: "Dino",      defaultHex: "16A34A"),
+        AvatarPreset(id: "cute_panda",   symbolValue: "emoji:🐼", labelVi: "Gấu trúc",   labelEn: "Panda",     defaultHex: "334155"),
+        AvatarPreset(id: "cute_bunny",   symbolValue: "emoji:🐰", labelVi: "Thỏ con",    labelEn: "Bunny",     defaultHex: "EC4899"),
+        AvatarPreset(id: "cute_lion",    symbolValue: "emoji:🦁", labelVi: "Sư tử",      labelEn: "Lion",      defaultHex: "F59E0B"),
+        AvatarPreset(id: "cute_fox",     symbolValue: "emoji:🦊", labelVi: "Cáo nhỏ",    labelEn: "Fox",       defaultHex: "EA580C"),
+        AvatarPreset(id: "cute_cat",     symbolValue: "emoji:🐱", labelVi: "Mèo con",    labelEn: "Kitty",     defaultHex: "F97316"),
+        AvatarPreset(id: "cute_dog",     symbolValue: "emoji:🐶", labelVi: "Cún con",    labelEn: "Puppy",     defaultHex: "A16207"),
+        AvatarPreset(id: "cute_unicorn", symbolValue: "emoji:🦄", labelVi: "Kỳ lân",     labelEn: "Unicorn",   defaultHex: "9333EA"),
+        AvatarPreset(id: "cute_penguin", symbolValue: "emoji:🐧", labelVi: "Cánh cụt",   labelEn: "Penguin",   defaultHex: "0284C7"),
+        AvatarPreset(id: "cute_frog",    symbolValue: "emoji:🐸", labelVi: "Ếch xanh",   labelEn: "Frog",      defaultHex: "22C55E"),
+        AvatarPreset(id: "cute_rocket",  symbolValue: "emoji:🚀", labelVi: "Phi hành",   labelEn: "Rocket",    defaultHex: "4F46E5"),
+        AvatarPreset(id: "cute_crown",   symbolValue: "emoji:👑", labelVi: "Hoàng tử",   labelEn: "Royal",     defaultHex: "EAB308")
+    ]
+
+    static let avatarColorSwatches: [String] = [
+        "E52D27", "FF6B35", "F59E0B", "16A34A", "0D9488", "0284C7", "7C3AED", "EC4899"
+    ]
+
     static let avatarOptions: [(symbol: String, hex: String)] = [
-        ("face.smiling.fill", "E52D27"),
-        ("hare.fill", "2563EB"),
-        ("tortoise.fill", "16A34A"),
-        ("star.fill", "EA580C"),
-        ("sparkles", "7C3AED"),
-        ("leaf.fill", "0D9488")
+        ("chibi:ProfileChibiBap", "FF6B35"),
+        ("chibi:ProfileChibiBo", "2563EB"),
+        ("chibi:ProfileChibiDad", "0D9488"),
+        ("emoji:🦖", "16A34A"),
+        ("emoji:🐼", "334155"),
+        ("emoji:🐰", "EC4899"),
+        ("emoji:🦁", "F59E0B"),
+        ("emoji:🦄", "9333EA"),
+        ("emoji:🚀", "4F46E5")
     ]
 }
 

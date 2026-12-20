@@ -2185,8 +2185,8 @@ final class KidsTubeStore: ObservableObject {
         let bapProfile = ChildProfile(
             id: UUID().uuidString,
             nickname: "Bắp",
-            avatarSymbol: "face.smiling.fill",
-            avatarColorHex: "E52D27",
+            avatarSymbol: "chibi:ProfileChibiBap",
+            avatarColorHex: "FF6B35",
             ageBand: "6-8",
             dailyLimitMinutes: 45,
             allowedStartHour: 7,
@@ -2201,7 +2201,7 @@ final class KidsTubeStore: ObservableObject {
         let boProfile = ChildProfile(
             id: UUID().uuidString,
             nickname: "Bơ",
-            avatarSymbol: "hare.fill",
+            avatarSymbol: "chibi:ProfileChibiBo",
             avatarColorHex: "2563EB",
             ageBand: "3-5",
             dailyLimitMinutes: 45,

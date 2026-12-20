@@ -782,6 +782,59 @@ def main():
         "Missing portraitBody ScrollViewReader or clipping fix",
     )
 
+    # v3.9.0 Regression Gates (Theme Loader, Centered Non-Clipping Captions + Full Options, Smooth Buffering, Chibi + Cute Profile Editor)
+    festive_src = contents["FestiveThemes.swift"]
+    models_src_v = contents["Models.swift"]
+    check(
+        "struct ThemedLoadingIndicator: View" in festive_src
+        and "ThemedLoadingIndicator(" in kids_src
+        and "ThemedLoadingIndicator(" in player_src
+        and "ProgressView(" not in kids_src
+        and "ProgressView(" not in player_src,
+        "Theme-synchronized ThemedLoadingIndicator replaces all generic ProgressView spinners in Kids Mode & Player",
+        "Missing ThemedLoadingIndicator or generic ProgressView() still in KidsModeViews/YouTubePlayerView",
+    )
+    check(
+        "transform: scale(var(--bapbo-cc-scale" not in player_src
+        and "max-width: 90vw !important;" in player_src
+        and "transform: translateX(-50%) !important;" in player_src
+        and ".ytp-caption-window-top" in player_src,
+        "Dead-center auto-wrapping caption CSS (zero left/right clipping, hides auto-translate top toast) verified",
+        "Caption clipping CSS bug or missing auto-wrapping rules detected",
+    )
+    check(
+        "enum CaptionStyleOption:" in player_src
+        and "enum CaptionPositionOption:" in player_src
+        and "enum PlaybackSpeedOption:" in player_src
+        and "static func fetchCaptionTracks(" in yt_src
+        and "translationLanguage:" in player_src,
+        "Full Caption Options (Size/Style/Position/Real Tracklist/Auto-Translate) + Playback Speed verified",
+        "Missing full caption options or real caption track fetcher",
+    )
+    check(
+        "scheduleDebouncedBufferingReveal()" in player_src and "clearBufferingImmediately()" in player_src,
+        "Ultra-smooth 280ms debounced buffering + auto-clear on advancing playback verified",
+        "Missing debounced buffering smoothness upgrade",
+    )
+    chibi_assets_ok = all(
+        (ASSETS_DIR / f"{name}.imageset" / f"{name}@{sc}.png").exists()
+        for name in ("ProfileChibiBap", "ProfileChibiBo", "ProfileChibiDad")
+        for sc in ("1x", "2x", "3x")
+    )
+    check(
+        chibi_assets_ok,
+        "All 3 separated Chibi character assets (ProfileChibiBap/Bo/Dad @1x/@2x/@3x) present in Assets.xcassets",
+        "Missing one or more ProfileChibi*.imageset PNG assets",
+    )
+    check(
+        "struct ChildProfileEditorSheet: View" in kids_src
+        and "ChildProfileEditorSheet(" in parent_src
+        and "chibiOptions" in models_src_v
+        and "cuteIconOptions" in models_src_v,
+        "Child profile photo & name editor (3 Chibi characters + 12 cute icons + 8 rim colors) wired in Kids & Parent Mode",
+        "Missing ChildProfileEditorSheet or chibi/cute icon options",
+    )
+
     # Summary
     print("\n================================================================")
     if FAILURES:

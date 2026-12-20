@@ -267,7 +267,7 @@ struct ParentDashboardSheet: View {
                             store.syncAllApprovedChannels(silent: false)
                         } label: {
                             if store.isSyncing {
-                                ProgressView()
+                                ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
                             } else {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 15, weight: .bold))
@@ -2191,6 +2191,7 @@ private struct ParentKidsTimeView: View {
     @State private var newChildName = ""
     @State private var newChildAge = "6-8"
     @State private var newChildAvatarIdx = 0
+    @State private var editingChildProfile: ChildProfile? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
 
@@ -2260,23 +2261,25 @@ private struct ParentKidsTimeView: View {
                             .background(Color(uiColor: .secondarySystemGroupedBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                        HStack(spacing: 10) {
-                            ForEach(Array(ChildProfile.avatarOptions.enumerated()), id: \.offset) { idx, opt in
-                                Button {
-                                    newChildAvatarIdx = idx
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(ColorHex.color(from: opt.hex))
-                                            .frame(width: 36, height: 36)
-                                        Image(systemName: opt.symbol)
-                                            .font(.system(size: 16, weight: .bold))
-                                            .foregroundStyle(.white)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(Array(ChildProfile.avatarOptions.enumerated()), id: \.offset) { idx, opt in
+                                    Button {
+                                        HapticFeedback.selectionChanged()
+                                        newChildAvatarIdx = idx
+                                    } label: {
+                                        ChildAvatarPreview(symbol: opt.symbol, colorHex: opt.hex, size: 42)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(newChildAvatarIdx == idx ? accent : Color.clear, lineWidth: 2.6)
+                                                    .padding(-2)
+                                            )
                                     }
-                                    .overlay(Circle().stroke(newChildAvatarIdx == idx ? Color.primary : Color.clear, lineWidth: 2.2))
+                                    .buttonStyle(TactileControlButtonStyle())
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 2)
                         }
 
                         HStack(spacing: 8) {
@@ -2321,6 +2324,32 @@ private struct ParentKidsTimeView: View {
 
                 // 2. Screen Time Stats & Limit Controls
                 VStack(spacing: 14) {
+                    // Active Child Profile Row + Edit Avatar/Name Button
+                    HStack(spacing: 10) {
+                        ChildAvatarBadge(child: store.activeChild, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.activeChild.nickname)
+                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                            Text(store.language == .vi ? "Nhóm tuổi: \(store.activeChild.ageBand)" : "Age: \(store.activeChild.ageBand)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            editingChildProfile = store.activeChild
+                        } label: {
+                            Label(store.language == .vi ? "Đổi ảnh / tên" : "Edit Profile", systemImage: "pencil")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(accent.opacity(0.14))
+                                .foregroundStyle(accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
+                    }
+
                     HStack(spacing: 10) {
                         visualStatTile(icon: "clock.fill", value: "\(store.activeChild.watchedSecondsToday / 60)p", label: store.language == .vi ? "Đã xem" : "Used", color: accent)
                         visualStatTile(icon: "hourglass", value: "\(store.remainingSecondsToday / 60)p", label: store.language == .vi ? "Còn lại" : "Left", color: BrandPalette.blue)
@@ -2486,6 +2515,9 @@ private struct ParentKidsTimeView: View {
             }
             .padding(14)
         }
+        .sheet(item: $editingChildProfile) { target in
+            ChildProfileEditorSheet(store: store, child: target)
+        }
     }
 
     private func visualStatTile(icon: String, value: String, label: String, color: Color) -> some View {
@@ -2582,11 +2614,11 @@ private struct ParentThemesAndSettingsView: View {
     private var accent: Color { store.festiveTheme.accentColor }
 
     private var appMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.8.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.9.0"
     }
 
     private var appBuildVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "27"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "28"
     }
 
     private var fullVersionLabel: String {

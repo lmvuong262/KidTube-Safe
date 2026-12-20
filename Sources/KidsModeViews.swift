@@ -281,10 +281,7 @@ struct KidsTubeRootView: View {
         if store.isSyncing || isPulling {
             HStack(spacing: 8) {
                 if store.isSyncing {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(readableAccent)
-                        .scaleEffect(0.85)
+                    ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
                     Text(store.language == .vi ? "Đang làm mới video..." : "Refreshing videos...")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .foregroundStyle(readableAccent)
@@ -639,7 +636,7 @@ struct KidsTubeRootView: View {
             } label: {
                 Group {
                     if store.isSyncing {
-                        ProgressView()
+                        ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
                     } else {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 14, weight: .bold))
@@ -1388,19 +1385,69 @@ struct KidsTubeRootView: View {
 
 // MARK: - Modern Visual Components
 
+struct ChildAvatarPreview: View {
+    let symbol: String
+    let colorHex: String
+    let size: CGFloat
+
+    var body: some View {
+        let baseColor = ColorHex.color(from: colorHex)
+        ZStack {
+            if symbol.hasPrefix("chibi:") {
+                let assetName = String(symbol.dropFirst("chibi:".count))
+                Circle()
+                    .fill(baseColor.opacity(0.18))
+                Image(assetName)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(baseColor.opacity(0.88), lineWidth: max(1.6, size * 0.055))
+                    )
+            } else if symbol.hasPrefix("emoji:") {
+                let emojiStr = String(symbol.dropFirst("emoji:".count))
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [baseColor.opacity(0.82), baseColor],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.32), lineWidth: max(1.0, size * 0.04))
+                    )
+                Text(emojiStr)
+                    .font(.system(size: size * 0.56))
+                    .minimumScaleFactor(0.7)
+            } else {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [baseColor.opacity(0.86), baseColor],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.48, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
 struct ChildAvatarBadge: View {
     let child: ChildProfile
     let size: CGFloat
 
     var body: some View {
-        Circle()
-            .fill(ColorHex.color(from: child.avatarColorHex))
-            .frame(width: size, height: size)
-            .overlay(
-                Image(systemName: child.avatarSymbol)
-                    .font(.system(size: size * 0.48, weight: .bold))
-                    .foregroundStyle(.white)
-            )
+        ChildAvatarPreview(symbol: child.avatarSymbol, colorHex: child.avatarColorHex, size: size)
     }
 }
 
@@ -1562,42 +1609,78 @@ private struct KidsVideoCard: View {
 private struct ChildProfileSwitcherSheet: View {
     @ObservedObject var store: KidsTubeStore
     @Environment(\.dismiss) private var dismiss
+    @State private var editingChild: ChildProfile? = nil
 
     var body: some View {
         NavigationView {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    ForEach(store.children) { child in
-                        let selected = child.id == store.activeChild.id
-                        Button {
-                            store.switchActiveChild(child.id)
-                            dismiss()
-                        } label: {
-                            VStack(spacing: 10) {
-                                ChildAvatarBadge(child: child, size: 58)
-                                Text(child.nickname)
-                                    .font(.system(.headline, design: .rounded).weight(.bold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                HStack(spacing: 4) {
-                                    Image(systemName: "clock.fill")
-                                        .font(.caption2)
-                                    Text("\(child.dailyLimitMinutes)p")
-                                        .font(.caption.weight(.bold))
+                VStack(spacing: 14) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        ForEach(store.children) { child in
+                            let selected = child.id == store.activeChild.id
+                            ZStack(alignment: .topTrailing) {
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    store.switchActiveChild(child.id)
+                                    dismiss()
+                                } label: {
+                                    VStack(spacing: 10) {
+                                        ChildAvatarBadge(child: child, size: 68)
+                                            .shadow(color: ColorHex.color(from: child.avatarColorHex).opacity(0.28), radius: 6, y: 3)
+
+                                        Text(child.nickname)
+                                            .font(.system(.headline, design: .rounded).weight(.bold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "clock.fill")
+                                                .font(.caption2)
+                                            Text("\(child.dailyLimitMinutes)p")
+                                                .font(.caption.weight(.bold))
+                                        }
+                                        .foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 18)
+                                    .padding(.horizontal, 8)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 }
-                                .foregroundStyle(.secondary)
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
+
+                                // Quick Edit Profile Avatar & Name Button
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    editingChild = child
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 28, height: 28)
+                                        .background(store.festiveTheme.accentColor)
+                                        .clipShape(Circle())
+                                        .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1)
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                                .padding(9)
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                        .buttonStyle(.plain)
                     }
+
+                    Text(
+                        store.language == .vi
+                            ? "Chạm vào biểu tượng bút chì trên thẻ bé để đổi ảnh Chibi hoặc icon ngộ nghĩnh."
+                            : "Tap the pencil icon on a profile card to customize its Chibi portrait or cute icon."
+                    )
+                    .font(.system(.caption, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
                 }
                 .padding(16)
             }
@@ -1609,8 +1692,219 @@ private struct ChildProfileSwitcherSheet: View {
                     Button(store.language == .vi ? "Đóng" : "Close") { dismiss() }
                 }
             }
+            .sheet(item: $editingChild) { target in
+                ChildProfileEditorSheet(store: store, child: target)
+            }
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+// MARK: - Child Profile Editor Sheet (Chibi 3 Characters from Logo + 12 Cute Funny Icons + Rim Colors)
+
+struct ChildProfileEditorSheet: View {
+    @ObservedObject var store: KidsTubeStore
+    let child: ChildProfile
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var nickname: String = ""
+    @State private var selectedSymbol: String = ""
+    @State private var selectedHex: String = "FF6B35"
+
+    private var accent: Color { store.festiveTheme.accentColor }
+
+    private let cuteColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+
+    var body: some View {
+        NavigationView {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 18) {
+                    // Live Preview Card
+                    VStack(spacing: 10) {
+                        ChildAvatarPreview(symbol: selectedSymbol, colorHex: selectedHex, size: 96)
+                            .shadow(color: ColorHex.color(from: selectedHex).opacity(0.35), radius: 10, y: 4)
+
+                        TextField(store.language == .vi ? "Tên bé" : "Child Name", text: $nickname)
+                            .font(.system(.headline, design: .rounded).weight(.bold))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .frame(maxWidth: 260)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(16)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    // Section 1: 3 Chibi Characters Separated from Logo + Family Logo
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(
+                            store.language == .vi ? "Ảnh Chibi gia đình (tách từ Logo)" : "Chibi Family Portraits",
+                            systemImage: "sparkles"
+                        )
+                        .font(.system(.subheadline, design: .rounded).weight(.heavy))
+
+                        LazyVGrid(columns: cuteColumns, spacing: 10) {
+                            ForEach(ChildProfile.chibiOptions) { opt in
+                                let isChosen = selectedSymbol == opt.symbolValue
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                                        selectedSymbol = opt.symbolValue
+                                        selectedHex = opt.defaultHex
+                                    }
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ChildAvatarPreview(symbol: opt.symbolValue, colorHex: opt.defaultHex, size: 62)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(isChosen ? accent : Color.clear, lineWidth: 3.0)
+                                                    .padding(-3)
+                                            )
+                                        Text(opt.label(lang: store.language))
+                                            .font(.system(size: 11, weight: isChosen ? .heavy : .semibold, design: .rounded))
+                                            .foregroundStyle(isChosen ? accent : .primary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity)
+                                    .background(isChosen ? accent.opacity(0.10) : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    // Section 2: 12 Cute Funny Kid Icons
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(
+                            store.language == .vi ? "Icon ngộ nghĩnh cho bé" : "Cute Kid Icons",
+                            systemImage: "face.smiling.fill"
+                        )
+                        .font(.system(.subheadline, design: .rounded).weight(.heavy))
+
+                        LazyVGrid(columns: cuteColumns, spacing: 10) {
+                            ForEach(ChildProfile.cuteIconOptions) { opt in
+                                let isChosen = selectedSymbol == opt.symbolValue
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                                        selectedSymbol = opt.symbolValue
+                                        selectedHex = opt.defaultHex
+                                    }
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ChildAvatarPreview(symbol: opt.symbolValue, colorHex: opt.defaultHex, size: 54)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(isChosen ? accent : Color.clear, lineWidth: 3.0)
+                                                    .padding(-3)
+                                            )
+                                        Text(opt.label(lang: store.language))
+                                            .font(.system(size: 10.5, weight: isChosen ? .heavy : .semibold, design: .rounded))
+                                            .foregroundStyle(isChosen ? accent : .primary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity)
+                                    .background(isChosen ? accent.opacity(0.10) : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    // Section 3: Background / Rim Color Swatches
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(
+                            store.language == .vi ? "Màu nền / viền ảnh" : "Ring & Background Color",
+                            systemImage: "paintpalette.fill"
+                        )
+                        .font(.system(.subheadline, design: .rounded).weight(.heavy))
+
+                        HStack(spacing: 10) {
+                            ForEach(ChildProfile.avatarColorSwatches, id: \.self) { hex in
+                                let active = selectedHex.uppercased() == hex.uppercased()
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    selectedHex = hex
+                                } label: {
+                                    Circle()
+                                        .fill(ColorHex.color(from: hex))
+                                        .frame(width: 32, height: 32)
+                                        .overlay(
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 12, weight: .black))
+                                                .foregroundStyle(.white)
+                                                .opacity(active ? 1 : 0)
+                                        )
+                                        .overlay(
+                                            Circle()
+                                                .stroke(Color.primary, lineWidth: active ? 2.2 : 0)
+                                                .padding(-3)
+                                        )
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(14)
+                    .background(Color(uiColor: .systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
+                .padding(16)
+            }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle(store.language == .vi ? "Chỉnh sửa hồ sơ bé" : "Edit Child Profile")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.language == .vi ? "Hủy" : "Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        saveChanges()
+                    } label: {
+                        Text(store.language == .vi ? "Lưu" : "Save")
+                            .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                    }
+                    .disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                nickname = child.nickname
+                selectedSymbol = child.avatarSymbol
+                selectedHex = child.avatarColorHex
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func saveChanges() {
+        let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var updated = child
+        updated.nickname = trimmed
+        updated.avatarSymbol = selectedSymbol
+        updated.avatarColorHex = selectedHex
+        store.updateChild(updated)
+        HapticFeedback.selectionChanged()
+        store.showToast(
+            store.language == .vi ? "Đã cập nhật hồ sơ \(trimmed)!" : "Updated \(trimmed)'s profile!",
+            isError: false
+        )
+        dismiss()
     }
 }
 

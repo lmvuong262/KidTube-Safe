@@ -108,11 +108,12 @@ enum CaptionSizeOption: Int, CaseIterable, Identifiable, Equatable {
 
     var id: Int { rawValue }
 
-    var cssScale: Double {
+    /// Real CSS font-size (px) — avoids transform:scale overflow clipping!
+    var cssFontPx: Int {
         switch self {
-        case .small: return 0.85
-        case .medium: return 1.0
-        case .large: return 1.24
+        case .small: return 12
+        case .medium: return 15
+        case .large: return 19
         }
     }
 
@@ -121,6 +122,77 @@ enum CaptionSizeOption: Int, CaseIterable, Identifiable, Equatable {
         case .small: return lang == .vi ? "Nhỏ" : "Small"
         case .medium: return lang == .vi ? "Vừa" : "Medium"
         case .large: return lang == .vi ? "Lớn" : "Large"
+        }
+    }
+}
+
+enum CaptionStyleOption: String, CaseIterable, Identifiable, Equatable {
+    case translucent
+    case solidDark
+    case outlineOnly
+
+    var id: String { rawValue }
+
+    var cssBackground: String {
+        switch self {
+        case .translucent: return "rgba(0, 0, 0, 0.70)"
+        case .solidDark: return "rgba(0, 0, 0, 0.94)"
+        case .outlineOnly: return "transparent"
+        }
+    }
+
+    var cssTextShadow: String {
+        switch self {
+        case .translucent: return "0 1px 3px rgba(0, 0, 0, 0.92)"
+        case .solidDark: return "none"
+        case .outlineOnly: return "0 0 4px #000, 1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000"
+        }
+    }
+
+    func title(lang: AppLanguage) -> String {
+        switch self {
+        case .translucent: return lang == .vi ? "Nền mờ" : "Soft Box"
+        case .solidDark: return lang == .vi ? "Nền đậm" : "Solid Dark"
+        case .outlineOnly: return lang == .vi ? "Chỉ viền chữ" : "Outline"
+        }
+    }
+}
+
+enum CaptionPositionOption: String, CaseIterable, Identifiable, Equatable {
+    case bottom
+    case raised
+
+    var id: String { rawValue }
+
+    var cssBottom: String {
+        switch self {
+        case .bottom: return "5%"
+        case .raised: return "15%"
+        }
+    }
+
+    func title(lang: AppLanguage) -> String {
+        switch self {
+        case .bottom: return lang == .vi ? "Dưới cùng" : "Bottom"
+        case .raised: return lang == .vi ? "Nâng cao" : "Raised"
+        }
+    }
+}
+
+enum PlaybackSpeedOption: Double, CaseIterable, Identifiable, Equatable {
+    case slow = 0.75
+    case normal = 1.0
+    case fast = 1.25
+    case faster = 1.5
+
+    var id: Double { rawValue }
+
+    var label: String {
+        switch self {
+        case .slow: return "0.75x"
+        case .normal: return "1x"
+        case .fast: return "1.25x"
+        case .faster: return "1.5x"
         }
     }
 }
@@ -155,6 +227,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     @Published var availableCaptionTracks: [CaptionTrackOption] = []
     @Published var activeCaptionLanguage: String = UserDefaults.standard.string(forKey: "bapbotv_caption_lang") ?? ""
     @Published var captionSize: CaptionSizeOption = CaptionSizeOption(rawValue: UserDefaults.standard.integer(forKey: "bapbotv_caption_size")) ?? .medium
+    @Published var captionStyle: CaptionStyleOption = CaptionStyleOption(rawValue: UserDefaults.standard.string(forKey: "bapbotv_caption_style") ?? "translucent") ?? .translucent
+    @Published var captionPosition: CaptionPositionOption = CaptionPositionOption(rawValue: UserDefaults.standard.string(forKey: "bapbotv_caption_pos") ?? "bottom") ?? .bottom
+    @Published var playbackSpeed: PlaybackSpeedOption = PlaybackSpeedOption(rawValue: UserDefaults.standard.double(forKey: "bapbotv_playback_speed")) ?? .normal
+    @Published var isLoadingCaptionTracks: Bool = false
     @Published var playbackError: Bool = false
 
     private var webView: WKWebView?
@@ -170,6 +246,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     private var isPlaybackActive: Bool = false
     private var lastSavedProgressSecond: Int = -10
     private var loadingSafetyTask: Task<Void, Never>? = nil
+    private var bufferingRevealTask: Task<Void, Never>? = nil
+    private var captionFetchTask: Task<Void, Never>? = nil
+    private var lastAdvancedTime: Double = -1
 
     var onSaveProgress: ((_ videoId: String, _ seconds: Int) -> Void)?
     var onVideoEnded: ((_ videoId: String) -> Void)?
@@ -230,16 +309,19 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
         isPlaybackActive = true
         playbackError = false
+        bufferingRevealTask?.cancel()
         isPlaying = false
-        isBuffering = true
+        isBuffering = false
         isStartingPlayback = true
         isMuted = false
         timeline.currentTime = Double(safeStart)
         timeline.duration = 0
+        lastAdvancedTime = -1
         availableQualities = []
         availableCaptionTracks = []
         lastSavedProgressSecond = -10
         scheduleLoadingSafetyDismiss()
+        fetchCaptionTracksFromYouTube(for: videoId)
 
         let wv = ensureWebView()
         if let vp = activeViewport, wv.superview !== vp {
@@ -294,6 +376,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func stopAndPark() {
         loadingSafetyTask?.cancel()
+        bufferingRevealTask?.cancel()
+        captionFetchTask?.cancel()
         isPlaybackActive = false
         pendingPlayRequest = nil
         isPlaying = false
@@ -388,17 +472,22 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         setCaptionsEnabled(!captionsEnabled)
     }
 
+    private func pushCaptionPreferencesToJS() {
+        let flag = captionsEnabled ? "true" : "false"
+        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        let sizeCode = captionSize.rawValue
+        let fontPx = captionSize.cssFontPx
+        let bg = captionStyle.cssBackground.replacingOccurrences(of: "'", with: "")
+        let shadow = captionStyle.cssTextShadow.replacingOccurrences(of: "'", with: "")
+        let bottom = captionPosition.cssBottom.replacingOccurrences(of: "'", with: "")
+        let js = "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag), '\(safeLang)', \(sizeCode), \(fontPx), '\(bg)', '\(shadow)', '\(bottom)'); }"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func setCaptionsEnabled(_ enabled: Bool) {
         captionsEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "bapbotv_captions_enabled")
-        let flag = enabled ? "true" : "false"
-        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
-        let scale = captionSize.cssScale
-        let sizeCode = captionSize.rawValue
-        webView?.evaluateJavaScript(
-            "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag), '\(safeLang)', \(sizeCode), \(scale)); }",
-            completionHandler: nil
-        )
+        pushCaptionPreferencesToJS()
     }
 
     func selectCaptionTrack(_ languageCode: String) {
@@ -410,10 +499,26 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     func setCaptionSize(_ size: CaptionSizeOption) {
         captionSize = size
         UserDefaults.standard.set(size.rawValue, forKey: "bapbotv_caption_size")
-        let flag = captionsEnabled ? "true" : "false"
-        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        pushCaptionPreferencesToJS()
+    }
+
+    func setCaptionStyle(_ style: CaptionStyleOption) {
+        captionStyle = style
+        UserDefaults.standard.set(style.rawValue, forKey: "bapbotv_caption_style")
+        pushCaptionPreferencesToJS()
+    }
+
+    func setCaptionPosition(_ position: CaptionPositionOption) {
+        captionPosition = position
+        UserDefaults.standard.set(position.rawValue, forKey: "bapbotv_caption_pos")
+        pushCaptionPreferencesToJS()
+    }
+
+    func setPlaybackSpeed(_ speed: PlaybackSpeedOption) {
+        playbackSpeed = speed
+        UserDefaults.standard.set(speed.rawValue, forKey: "bapbotv_playback_speed")
         webView?.evaluateJavaScript(
-            "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag), '\(safeLang)', \(size.rawValue), \(size.cssScale)); }",
+            "if (typeof window.bapBoSetSpeed === 'function') { window.bapBoSetSpeed(\(speed.rawValue)); }",
             completionHandler: nil
         )
     }
@@ -435,6 +540,51 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             "if (typeof window.bapBoQueryMeta === 'function') { window.bapBoQueryMeta(); }",
             completionHandler: nil
         )
+        if availableCaptionTracks.isEmpty && !currentVideoID.isEmpty {
+            fetchCaptionTracksFromYouTube(for: currentVideoID)
+        }
+    }
+
+    private func fetchCaptionTracksFromYouTube(for videoId: String) {
+        captionFetchTask?.cancel()
+        isLoadingCaptionTracks = true
+        captionFetchTask = Task { [weak self] in
+            let fetched = await YouTubeSyncService.fetchCaptionTracks(for: videoId)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self, self.currentVideoID == videoId else { return }
+                self.isLoadingCaptionTracks = false
+                if !fetched.isEmpty {
+                    var seen = Set<String>()
+                    var merged: [CaptionTrackOption] = []
+                    for tr in fetched where seen.insert(tr.languageCode).inserted {
+                        merged.append(CaptionTrackOption(languageCode: tr.languageCode, displayName: tr.displayName))
+                    }
+                    // Merge any tracks already reported by IFrame API
+                    for existing in self.availableCaptionTracks where seen.insert(existing.languageCode).inserted {
+                        merged.append(existing)
+                    }
+                    self.availableCaptionTracks = merged
+                }
+            }
+        }
+    }
+
+    private func scheduleDebouncedBufferingReveal() {
+        guard isPlaybackActive, !isStartingPlayback, !isBuffering else { return }
+        bufferingRevealTask?.cancel()
+        bufferingRevealTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            if self.isPlaybackActive && !self.isStartingPlayback && !self.isPlaying {
+                self.isBuffering = true
+            }
+        }
+    }
+
+    private func clearBufferingImmediately() {
+        bufferingRevealTask?.cancel()
+        if isBuffering { isBuffering = false }
     }
 
     func retryCurrentVideo() {
@@ -521,7 +671,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         let initialQualityCode = selectedQuality.rawValue
         let initialCaptionLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
         let initialCaptionSize = captionSize.rawValue
-        let initialCaptionScale = captionSize.cssScale
+        let initialCaptionFontPx = captionSize.cssFontPx
+        let initialCaptionBg = captionStyle.cssBackground.replacingOccurrences(of: "'", with: "")
+        let initialCaptionShadow = captionStyle.cssTextShadow.replacingOccurrences(of: "'", with: "")
+        let initialCaptionBottom = captionPosition.cssBottom.replacingOccurrences(of: "'", with: "")
+        let initialSpeed = playbackSpeed.rawValue
         let encodedOrigin = "https%3A%2F%2Fwww.youtube-nocookie.com"
 
         let html = """
@@ -647,14 +801,15 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     lastTickTimeVal = t;
 
                     var secFloor = Math.floor(t);
-                    if (secFloor !== lastReportedSec || st !== lastReportedState) {
+                    var movedForward = (t > lastTickTimeVal + 0.08);
+                    if (secFloor !== lastReportedSec || st !== lastReportedState || (movedForward && lastReportedState === 3)) {
                       lastReportedSec = secFloor;
                       lastReportedState = st;
                       postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
                     }
                   } catch (e) {}
                 }
-              }, 1000);
+              }, 500);
             }
 
             function attemptPlay(allowMutedFallback) {
@@ -811,10 +966,24 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             };
 
             var preferredQuality = '\(initialQualityCode)';
+            var preferredSpeed = \(initialSpeed);
             var captionsPrefEnabled = \(captionsEnabled ? "true" : "false");
             var captionsPrefLang = '\(initialCaptionLang)';
             var captionsPrefSize = \(initialCaptionSize);
-            var captionsPrefScale = \(initialCaptionScale);
+            var captionsPrefFontPx = \(initialCaptionFontPx);
+            var captionsPrefBg = '\(initialCaptionBg)';
+            var captionsPrefShadow = '\(initialCaptionShadow)';
+            var captionsPrefBottom = '\(initialCaptionBottom)';
+
+            function getCaptionModuleName() {
+              if (!player || typeof player.getOptions !== 'function') return 'captions';
+              try {
+                var opts = player.getOptions() || [];
+                if (opts.indexOf('captions') !== -1) return 'captions';
+                if (opts.indexOf('cc') !== -1) return 'cc';
+              } catch (e) {}
+              return 'captions';
+            }
 
             function broadcastCaptionStyleToIframe() {
               try {
@@ -823,7 +992,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   f.contentWindow.postMessage(JSON.stringify({
                     __bapBoCaptionCmd: true,
                     enabled: !!captionsPrefEnabled,
-                    fontScale: Number(captionsPrefScale || 1.0)
+                    fontPx: Number(captionsPrefFontPx || 15),
+                    bg: String(captionsPrefBg || 'rgba(0, 0, 0, 0.70)'),
+                    shadow: String(captionsPrefShadow || '0 1px 3px rgba(0,0,0,0.92)'),
+                    bottom: String(captionsPrefBottom || '5%')
                   }), '*');
                 }
               } catch (e) {}
@@ -837,7 +1009,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 postMsg({ type: 'qualityInfo', active: activeQ, available: availQ, videoId: targetVideoId });
               } catch (e) {}
               try {
-                var rawTracks = (typeof player.getOption === 'function') ? (player.getOption('captions', 'tracklist') || []) : [];
+                var mod = getCaptionModuleName();
+                var rawTracks = (typeof player.getOption === 'function') ? (player.getOption(mod, 'tracklist') || []) : [];
+                if ((!rawTracks || !rawTracks.length) && typeof player.getOption === 'function') {
+                  var altMod = (mod === 'captions') ? 'cc' : 'captions';
+                  rawTracks = player.getOption(altMod, 'tracklist') || [];
+                  if (rawTracks && rawTracks.length) mod = altMod;
+                }
                 var tracks = [];
                 if (Array.isArray(rawTracks)) {
                   for (var i = 0; i < rawTracks.length; i++) {
@@ -850,7 +1028,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     }
                   }
                 }
-                var curTrack = (typeof player.getOption === 'function') ? player.getOption('captions', 'track') : null;
+                var curTrack = (typeof player.getOption === 'function') ? player.getOption(mod, 'track') : null;
                 var curLang = (curTrack && curTrack.languageCode) ? String(curTrack.languageCode) : '';
                 postMsg({ type: 'captionInfo', tracks: tracks, activeLang: curLang, videoId: targetVideoId });
               } catch (e) {}
@@ -858,6 +1036,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             function applySavedPreferencesToPlayer(nudgeBuffer) {
               if (!player) return;
+              try {
+                if (typeof player.setPlaybackRate === 'function' && preferredSpeed > 0) {
+                  player.setPlaybackRate(preferredSpeed);
+                }
+              } catch (e) {}
+
               try {
                 if (preferredQuality && preferredQuality !== 'default') {
                   if (typeof player.setPlaybackQualityRange === 'function') {
@@ -883,31 +1067,62 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
 
               try {
+                var mod = getCaptionModuleName();
                 if (captionsPrefEnabled) {
-                  if (typeof player.loadModule === 'function') player.loadModule('captions');
+                  if (typeof player.loadModule === 'function') {
+                    player.loadModule('captions');
+                    player.loadModule('cc');
+                  }
                   if (typeof player.setOption === 'function') {
-                    player.setOption('captions', 'fontSize', captionsPrefSize);
+                    player.setOption(mod, 'fontSize', captionsPrefSize);
                     if (captionsPrefLang) {
-                      player.setOption('captions', 'track', { languageCode: captionsPrefLang });
+                      var list = player.getOption(mod, 'tracklist') || [];
+                      var exact = null;
+                      var baseTrack = (Array.isArray(list) && list.length > 0) ? list[0] : null;
+                      if (Array.isArray(list)) {
+                        for (var i = 0; i < list.length; i++) {
+                          if (list[i] && list[i].languageCode === captionsPrefLang) {
+                            exact = list[i];
+                            break;
+                          }
+                        }
+                      }
+                      if (exact) {
+                        player.setOption(mod, 'track', exact);
+                      } else if (baseTrack && baseTrack.languageCode) {
+                        // Auto-translate base subtitle track into requested language!
+                        player.setOption(mod, 'track', {
+                          languageCode: baseTrack.languageCode,
+                          translationLanguage: { languageCode: captionsPrefLang }
+                        });
+                      } else {
+                        player.setOption(mod, 'track', { languageCode: captionsPrefLang });
+                      }
                     }
-                    player.setOption('captions', 'reload', true);
+                    player.setOption(mod, 'reload', true);
                   }
                 } else {
-                  if (typeof player.unloadModule === 'function') player.unloadModule('captions');
+                  if (typeof player.unloadModule === 'function') {
+                    player.unloadModule('captions');
+                    player.unloadModule('cc');
+                  }
                 }
               } catch (e) {}
 
               broadcastCaptionStyleToIframe();
-              setTimeout(broadcastCaptionStyleToIframe, 220);
+              setTimeout(broadcastCaptionStyleToIframe, 200);
             }
 
-            window.bapBoSetCaptions = function(enabled, langCode, fontSizeCode, fontScale) {
+            window.bapBoSetCaptions = function(enabled, langCode, fontSizeCode, fontPx, bgCss, shadowCss, bottomCss) {
               captionsPrefEnabled = !!enabled;
               if (typeof langCode === 'string') captionsPrefLang = langCode;
               if (typeof fontSizeCode === 'number') captionsPrefSize = fontSizeCode;
-              if (typeof fontScale === 'number') captionsPrefScale = fontScale;
+              if (typeof fontPx === 'number') captionsPrefFontPx = fontPx;
+              if (typeof bgCss === 'string' && bgCss) captionsPrefBg = bgCss;
+              if (typeof shadowCss === 'string' && shadowCss) captionsPrefShadow = shadowCss;
+              if (typeof bottomCss === 'string' && bottomCss) captionsPrefBottom = bottomCss;
               applySavedPreferencesToPlayer(false);
-              setTimeout(reportQualityAndCaptionsMeta, 300);
+              setTimeout(reportQualityAndCaptionsMeta, 320);
             };
 
             window.bapBoSetQuality = function(q) {
@@ -917,9 +1132,19 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               setTimeout(reportQualityAndCaptionsMeta, 1200);
             };
 
+            window.bapBoSetSpeed = function(rate) {
+              preferredSpeed = Number(rate || 1.0);
+              if (player && typeof player.setPlaybackRate === 'function') {
+                try { player.setPlaybackRate(preferredSpeed); } catch (e) {}
+              }
+            };
+
             window.bapBoQueryMeta = function() {
-              if (player && typeof player.loadModule === 'function' && captionsPrefEnabled) {
-                try { player.loadModule('captions'); } catch (e) {}
+              if (player && typeof player.loadModule === 'function') {
+                try {
+                  player.loadModule('captions');
+                  player.loadModule('cc');
+                } catch (e) {}
               }
               broadcastCaptionStyleToIframe();
               reportQualityAndCaptionsMeta();
@@ -1144,11 +1369,64 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           position: fixed !important;
           left: 0 !important;
           right: 0 !important;
-          bottom: 7% !important;
+          top: 0 !important;
+          bottom: 0 !important;
+          width: 100% !important;
+          height: 100% !important;
           pointer-events: none !important;
           z-index: 10 !important;
-          transform: scale(var(--bapbo-cc-scale, 1)) !important;
-          transform-origin: center bottom !important;
+          transform: none !important;
+        }
+        /* Hide noisy top-left auto-translate toast banner ("Tiếng Việt (được tạo tự động) -> ...") */
+        .ytp-caption-window-top {
+          display: none !important;
+          opacity: 0 !important;
+          visibility: hidden !important;
+        }
+        .caption-window,
+        .ytp-caption-window-bottom,
+        .ytp-caption-window-rollup {
+          position: fixed !important;
+          left: 50% !important;
+          right: auto !important;
+          top: auto !important;
+          bottom: var(--bapbo-cc-bottom, 5%) !important;
+          margin: 0 !important;
+          margin-left: 0 !important;
+          transform: translateX(-50%) !important;
+          width: auto !important;
+          max-width: 90vw !important;
+          text-align: center !important;
+          background: transparent !important;
+          pointer-events: none !important;
+        }
+        .captions-text {
+          display: inline-block !important;
+          max-width: 90vw !important;
+          text-align: center !important;
+          white-space: normal !important;
+          word-break: break-word !important;
+          overflow-wrap: anywhere !important;
+          line-height: 1.32 !important;
+        }
+        .caption-visual-line {
+          display: block !important;
+          text-align: center !important;
+          white-space: normal !important;
+        }
+        .ytp-caption-segment {
+          display: inline !important;
+          white-space: normal !important;
+          font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", sans-serif !important;
+          font-size: var(--bapbo-cc-font-size, 15px) !important;
+          font-weight: 700 !important;
+          color: #ffffff !important;
+          background: var(--bapbo-cc-bg, rgba(0, 0, 0, 0.70)) !important;
+          padding: 2px 7px !important;
+          border-radius: 6px !important;
+          box-decoration-break: clone !important;
+          -webkit-box-decoration-break: clone !important;
+          text-shadow: var(--bapbo-cc-shadow, 0 1px 3px rgba(0, 0, 0, 0.92)) !important;
         }
         html[data-bapbo-cc="off"] .ytp-caption-window-container {
           display: none !important;
@@ -1378,8 +1656,17 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               var root = document.documentElement;
               if (root) {
                 root.setAttribute('data-bapbo-cc', data.enabled ? 'on' : 'off');
-                if (typeof data.fontScale === 'number' && data.fontScale > 0.5 && data.fontScale < 2.0) {
-                  root.style.setProperty('--bapbo-cc-scale', String(data.fontScale));
+                if (typeof data.fontPx === 'number' && data.fontPx >= 10 && data.fontPx <= 32) {
+                  root.style.setProperty('--bapbo-cc-font-size', String(data.fontPx) + 'px');
+                }
+                if (typeof data.bg === 'string' && data.bg) {
+                  root.style.setProperty('--bapbo-cc-bg', data.bg);
+                }
+                if (typeof data.shadow === 'string' && data.shadow) {
+                  root.style.setProperty('--bapbo-cc-shadow', data.shadow);
+                }
+                if (typeof data.bottom === 'string' && data.bottom) {
+                  root.style.setProperty('--bapbo-cc-bottom', data.bottom);
                 }
               }
             }
@@ -1446,8 +1733,8 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 }
 
             case "buffering":
-                if self.isPlaybackActive && !self.isBuffering {
-                    self.isBuffering = true
+                if self.isPlaybackActive {
+                    self.scheduleDebouncedBufferingReveal()
                 }
 
             case "playing":
@@ -1457,7 +1744,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 }
                 self.isPlayerReady = true
                 if !self.isPlaying { self.isPlaying = true }
-                if self.isBuffering { self.isBuffering = false }
+                self.clearBufferingImmediately()
                 if self.playbackError { self.playbackError = false }
                 if self.isMuted != mutedVal { self.isMuted = mutedVal }
                 if durationVal > 0 { self.timeline.duration = durationVal }
@@ -1470,7 +1757,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
 
             case "paused":
                 if self.isPlaying { self.isPlaying = false }
-                if self.isBuffering { self.isBuffering = false }
+                self.clearBufferingImmediately()
 
             case "unmuted":
                 if self.isMuted { self.isMuted = false }
@@ -1481,12 +1768,16 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 if durationVal > 0 && abs(self.timeline.duration - durationVal) >= 0.5 {
                     self.timeline.duration = durationVal
                 }
-                if currentVal >= 0 && abs(self.timeline.currentTime - currentVal) >= 0.25 {
-                    self.timeline.currentTime = currentVal
+                let timeAdvanced = (self.lastAdvancedTime >= 0 && currentVal > self.lastAdvancedTime + 0.08)
+                if currentVal >= 0 {
+                    self.lastAdvancedTime = currentVal
+                    if abs(self.timeline.currentTime - currentVal) >= 0.25 {
+                        self.timeline.currentTime = currentVal
+                    }
                 }
-                if stateVal == 1 {
+                if stateVal == 1 || timeAdvanced {
                     if !self.isPlaying { self.isPlaying = true }
-                    if self.isBuffering { self.isBuffering = false }
+                    self.clearBufferingImmediately()
                     if self.isStartingPlayback {
                         self.loadingSafetyTask?.cancel()
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -1495,7 +1786,9 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                     }
                 } else if stateVal == 2 {
                     if self.isPlaying { self.isPlaying = false }
-                    if self.isBuffering { self.isBuffering = false }
+                    self.clearBufferingImmediately()
+                } else if stateVal == 3 {
+                    self.scheduleDebouncedBufferingReveal()
                 }
                 let intSec = Int(currentVal)
                 if intSec > 0 && abs(intSec - self.lastSavedProgressSecond) >= 5 {
@@ -1970,32 +2263,23 @@ struct KidsPlayerOverlay: View {
                                 .id(video.id)
                                 .opacity(0.92)
                             Color.black.opacity(0.28)
-                            VStack(spacing: 8) {
-                                ProgressView()
-                                    .progressViewStyle(.circular)
-                                    .tint(.white)
-                                    .scaleEffect(1.15)
-                                Text(store.language == .vi ? "Đang phát..." : "Starting...")
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.92))
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Capsule())
+                            ThemedLoadingIndicator(
+                                theme: store.festiveTheme,
+                                size: 42,
+                                showBackdrop: true,
+                                label: store.language == .vi ? "Đang phát..." : "Starting..."
+                            )
                         }
                         .clipped()
                         .allowsHitTesting(false)
                         .transition(.opacity)
                     } else if engine.isBuffering && !engine.playbackError {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.white)
-                            .scaleEffect(1.15)
-                            .padding(14)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(Circle())
-                            .allowsHitTesting(false)
+                        ThemedLoadingIndicator(
+                            theme: store.festiveTheme,
+                            size: 40,
+                            showBackdrop: true
+                        )
+                        .allowsHitTesting(false)
                     }
 
                     // Double-Tap -10s / +10s Visual Feedback Pill
@@ -2590,11 +2874,8 @@ struct KidsPlayerOverlay: View {
                                                 Group {
                                                     if isOpening {
                                                         ZStack {
-                                                            Color.black.opacity(0.45)
-                                                            ProgressView()
-                                                                .progressViewStyle(.circular)
-                                                                .tint(.white)
-                                                                .scaleEffect(0.85)
+                                                            Color.black.opacity(0.52)
+                                                            ThemedLoadingIndicator(theme: store.festiveTheme, size: 28)
                                                         }
                                                     } else if !nextVid.durationText.isEmpty {
                                                         Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
@@ -2770,7 +3051,39 @@ struct KidsPlayerOverlay: View {
             return [.auto] + engine.availableQualities
         }()
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
+            // Playback Speed Row (0.75x / 1x / 1.25x / 1.5x)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(store.language == .vi ? "Tốc độ phát" : "Playback Speed")
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white.opacity(0.75))
+
+                HStack(spacing: 8) {
+                    ForEach(PlaybackSpeedOption.allCases) { spd in
+                        let selected = engine.playbackSpeed == spd
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            engine.setPlaybackSpeed(spd)
+                            showQuickStatus(
+                                store.language == .vi
+                                    ? "Tốc độ: \(spd.label)"
+                                    : "Speed: \(spd.label)"
+                            )
+                        } label: {
+                            Text(spd.label)
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? accent : Color.white.opacity(0.10))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
+                    }
+                }
+            }
+            .padding(.bottom, 4)
+
             HStack(spacing: 6) {
                 Image(systemName: "sparkles.tv")
                     .font(.caption)
@@ -2783,7 +3096,6 @@ struct KidsPlayerOverlay: View {
                 .font(.system(.caption, design: .rounded).weight(.semibold))
                 .foregroundStyle(.white.opacity(0.76))
             }
-            .padding(.bottom, 2)
 
             ForEach(optionsToShow) { option in
                 let isSelected = engine.selectedQuality == option
@@ -2833,7 +3145,31 @@ struct KidsPlayerOverlay: View {
     }
 
     private var captionsSettingsContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let quickAutoTranslateLangs: [CaptionTrackOption] = [
+            CaptionTrackOption(languageCode: "", displayName: store.language == .vi ? "Tự động theo video" : "Auto (Video Default)"),
+            CaptionTrackOption(languageCode: "vi", displayName: "Tiếng Việt"),
+            CaptionTrackOption(languageCode: "en", displayName: "English"),
+            CaptionTrackOption(languageCode: "ja", displayName: "日本語 (Japanese)"),
+            CaptionTrackOption(languageCode: "ko", displayName: "한국어 (Korean)"),
+            CaptionTrackOption(languageCode: "zh-Hans", displayName: "中文 (Chinese)")
+        ]
+
+        // Combine real fetched tracks first, then quick translate languages without duplicates
+        let displayedTracks: [CaptionTrackOption] = {
+            var seen = Set<String>()
+            var result: [CaptionTrackOption] = []
+            result.append(quickAutoTranslateLangs[0])
+            seen.insert("")
+            for tr in engine.availableCaptionTracks where seen.insert(tr.languageCode).inserted {
+                result.append(tr)
+            }
+            for fallback in quickAutoTranslateLangs.dropFirst() where seen.insert(fallback.languageCode).inserted {
+                result.append(fallback)
+            }
+            return result
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
             // 1. On / Off Toggle Card
             HStack(spacing: 10) {
                 Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
@@ -2845,7 +3181,7 @@ struct KidsPlayerOverlay: View {
                         .foregroundStyle(.white)
                     Text(
                         engine.captionsEnabled
-                            ? (store.language == .vi ? "Đang bật trên video" : "Enabled on video")
+                            ? (store.language == .vi ? "Đang bật • Tự căn giữa không cắt chữ" : "On • Auto-centered")
                             : (store.language == .vi ? "Đang tắt" : "Turned off")
                     )
                     .font(.system(.caption2, design: .rounded))
@@ -2871,7 +3207,7 @@ struct KidsPlayerOverlay: View {
             .background(Color.white.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            // 2. Caption Size Selector (Small / Medium / Large)
+            // 2. Caption Font Size Selector (Small / Medium / Large — real font-size, zero overflow!)
             VStack(alignment: .leading, spacing: 7) {
                 Text(store.language == .vi ? "Cỡ chữ chú thích" : "Caption Font Size")
                     .font(.system(.caption, design: .rounded).weight(.bold))
@@ -2885,14 +3221,14 @@ struct KidsPlayerOverlay: View {
                             engine.setCaptionSize(sz)
                             showQuickStatus(
                                 store.language == .vi
-                                    ? "Cỡ chữ chú thích: \(sz.title(lang: .vi))"
-                                    : "Caption Size: \(sz.title(lang: .en))"
+                                    ? "Cỡ chữ: \(sz.title(lang: .vi))"
+                                    : "Font Size: \(sz.title(lang: .en))"
                             )
                         } label: {
                             Text(sz.title(lang: store.language))
                                 .font(.system(.caption, design: .rounded).weight(.bold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
+                                .padding(.vertical, 8)
                                 .background(selected ? accent : Color.white.opacity(0.10))
                                 .foregroundStyle(.white)
                                 .clipShape(Capsule())
@@ -2902,32 +3238,87 @@ struct KidsPlayerOverlay: View {
                 }
             }
 
-            // 3. Subtitle Language Track List
+            // 3. Caption Background Style Selector (Soft Box / Solid Dark / Outline Only)
             VStack(alignment: .leading, spacing: 7) {
-                Text(store.language == .vi ? "Ngôn ngữ phụ đề" : "Subtitle Language")
+                Text(store.language == .vi ? "Kiểu nền chú thích" : "Caption Background Style")
                     .font(.system(.caption, design: .rounded).weight(.bold))
                     .foregroundStyle(.white.opacity(0.75))
 
-                if engine.availableCaptionTracks.isEmpty {
-                    let quickLangs: [CaptionTrackOption] = [
-                        CaptionTrackOption(languageCode: "vi", displayName: "Tiếng Việt"),
-                        CaptionTrackOption(languageCode: "en", displayName: "English")
-                    ]
-                    ForEach(quickLangs) { tr in
-                        captionTrackRow(tr)
+                HStack(spacing: 8) {
+                    ForEach(CaptionStyleOption.allCases) { st in
+                        let selected = engine.captionStyle == st
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            engine.setCaptionStyle(st)
+                            showQuickStatus(
+                                store.language == .vi
+                                    ? "Kiểu nền: \(st.title(lang: .vi))"
+                                    : "Style: \(st.title(lang: .en))"
+                            )
+                        } label: {
+                            Text(st.title(lang: store.language))
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? accent : Color.white.opacity(0.10))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
                     }
-                    Text(
-                        store.language == .vi
-                            ? "Video sẽ tự áp dụng ngôn ngữ này nếu kênh có hỗ trợ phụ đề."
-                            : "Applied automatically whenever the video provides subtitles."
-                    )
-                    .font(.system(size: 11, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.58))
-                    .padding(.top, 2)
-                } else {
-                    ForEach(engine.availableCaptionTracks) { tr in
-                        captionTrackRow(tr)
+                }
+            }
+
+            // 4. Caption Vertical Position Selector (Bottom / Raised)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(store.language == .vi ? "Vị trí hiển thị" : "Caption Position")
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white.opacity(0.75))
+
+                HStack(spacing: 8) {
+                    ForEach(CaptionPositionOption.allCases) { pos in
+                        let selected = engine.captionPosition == pos
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            engine.setCaptionPosition(pos)
+                            showQuickStatus(
+                                store.language == .vi
+                                    ? "Vị trí: \(pos.title(lang: .vi))"
+                                    : "Position: \(pos.title(lang: .en))"
+                            )
+                        } label: {
+                            Text(pos.title(lang: store.language))
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? accent : Color.white.opacity(0.10))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
                     }
+                }
+            }
+
+            // 5. Subtitle Language Track List (Real YouTube Tracks + Auto-Translate Support)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Text(store.language == .vi ? "Ngôn ngữ phụ đề" : "Subtitle Language")
+                        .font(.system(.caption, design: .rounded).weight(.bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    if engine.isLoadingCaptionTracks {
+                        ThemedLoadingIndicator(theme: store.festiveTheme, size: 15)
+                    } else if !engine.availableCaptionTracks.isEmpty {
+                        Text("(\(engine.availableCaptionTracks.count) \(store.language == .vi ? "kênh gốc" : "native"))")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
+                    }
+                }
+
+                ForEach(displayedTracks) { tr in
+                    captionTrackRow(tr)
                 }
             }
         }

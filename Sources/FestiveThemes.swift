@@ -2187,3 +2187,169 @@ struct FestiveThemePickerSheet: View {
         .navigationViewStyle(.stack)
     }
 }
+
+
+// MARK: - Theme-Synchronized Animated Loading Indicator (All 8 Themes, Zero Timers, Reduce-Motion Safe)
+
+struct ThemedLoadingIndicator: View {
+    let theme: FestiveTheme
+    var size: CGFloat = 44
+    var showBackdrop: Bool = false
+    var label: String? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isAnimating = false
+
+    private var ringColors: [Color] {
+        switch theme {
+        case .classic:
+            return [Color(red: 1.0, green: 0.30, blue: 0.28), Color(red: 1.0, green: 0.72, blue: 0.18), Color(red: 1.0, green: 0.30, blue: 0.28).opacity(0.15)]
+        case .christmas:
+            return [Color(red: 1.0, green: 0.24, blue: 0.30), Color(red: 0.22, green: 0.86, blue: 0.46), Color.white.opacity(0.85), Color(red: 1.0, green: 0.24, blue: 0.30).opacity(0.15)]
+        case .tet:
+            return [Color(red: 1.0, green: 0.86, blue: 0.20), Color(red: 0.96, green: 0.22, blue: 0.20), Color(red: 1.0, green: 0.56, blue: 0.74), Color(red: 1.0, green: 0.86, blue: 0.20).opacity(0.15)]
+        case .midAutumn:
+            return [Color(red: 1.0, green: 0.88, blue: 0.32), Color(red: 1.0, green: 0.50, blue: 0.14), Color(red: 0.44, green: 0.38, blue: 0.96), Color(red: 1.0, green: 0.88, blue: 0.32).opacity(0.15)]
+        case .ocean:
+            return [Color(red: 0.26, green: 0.92, blue: 1.0), Color(red: 0.06, green: 0.58, blue: 0.96), Color(red: 0.16, green: 0.88, blue: 0.80), Color(red: 0.26, green: 0.92, blue: 1.0).opacity(0.15)]
+        case .space:
+            return [Color(red: 0.44, green: 0.90, blue: 1.0), Color(red: 0.66, green: 0.36, blue: 1.0), Color(red: 1.0, green: 0.86, blue: 0.36), Color(red: 0.44, green: 0.90, blue: 1.0).opacity(0.15)]
+        case .superhero:
+            return [Color(red: 0.18, green: 0.56, blue: 1.0), Color(red: 1.0, green: 0.86, blue: 0.20), Color(red: 0.96, green: 0.20, blue: 0.26), Color(red: 0.18, green: 0.56, blue: 1.0).opacity(0.15)]
+        case .dinosaur:
+            return [Color(red: 0.24, green: 0.86, blue: 0.44), Color(red: 0.68, green: 0.88, blue: 0.22), Color(red: 1.0, green: 0.78, blue: 0.20), Color(red: 0.24, green: 0.86, blue: 0.44).opacity(0.15)]
+        }
+    }
+
+    private var orbitDotColor: Color {
+        switch theme {
+        case .classic: return Color(red: 1.0, green: 0.84, blue: 0.24)
+        case .christmas: return Color(red: 1.0, green: 0.86, blue: 0.24)
+        case .tet: return Color(red: 1.0, green: 0.86, blue: 0.20)
+        case .midAutumn: return Color(red: 1.0, green: 0.88, blue: 0.34)
+        case .ocean: return Color.white
+        case .space: return Color(red: 0.46, green: 0.92, blue: 1.0)
+        case .superhero: return Color(red: 1.0, green: 0.88, blue: 0.20)
+        case .dinosaur: return Color(red: 1.0, green: 0.80, blue: 0.22)
+        }
+    }
+
+    private var centerSymbolName: String {
+        switch theme {
+        case .classic: return "play.fill"
+        case .christmas: return "snowflake"
+        case .tet: return "sparkles"
+        case .midAutumn: return "moon.stars.fill"
+        case .ocean: return "drop.fill"
+        case .space: return "star.fill"
+        case .superhero: return "bolt.fill"
+        case .dinosaur: return "pawprint.fill"
+        }
+    }
+
+    private var centerSymbolColor: Color {
+        switch theme {
+        case .classic: return .white
+        case .christmas: return Color(red: 0.92, green: 0.98, blue: 1.0)
+        case .tet: return Color(red: 1.0, green: 0.88, blue: 0.24)
+        case .midAutumn: return Color(red: 1.0, green: 0.88, blue: 0.34)
+        case .ocean: return Color(red: 0.56, green: 0.96, blue: 1.0)
+        case .space: return Color(red: 0.64, green: 0.94, blue: 1.0)
+        case .superhero: return Color(red: 1.0, green: 0.88, blue: 0.22)
+        case .dinosaur: return Color(red: 0.68, green: 0.98, blue: 0.52)
+        }
+    }
+
+    private var rotatesCenterEmblem: Bool {
+        theme == .christmas || theme == .tet
+    }
+
+    var body: some View {
+        let lineW = max(2.2, size * 0.105)
+        let dotSize = max(3.6, size * 0.145)
+        let ringView = ZStack {
+            Circle()
+                .stroke(ringColors.first?.opacity(0.22) ?? Color.white.opacity(0.2), lineWidth: lineW)
+                .frame(width: size, height: size)
+
+            Circle()
+                .trim(from: 0.06, to: 0.82)
+                .stroke(
+                    AngularGradient(
+                        gradient: Gradient(colors: ringColors),
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: lineW, lineCap: .round)
+                )
+                .frame(width: size, height: size)
+                .rotationEffect(.degrees(isAnimating ? 360 : 0))
+
+            // Orbiting thematic highlight spark
+            if size >= 24 {
+                Circle()
+                    .fill(orbitDotColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .shadow(color: orbitDotColor.opacity(0.8), radius: 3)
+                    .offset(y: -size * 0.5)
+                    .rotationEffect(.degrees(isAnimating ? 360 : 0))
+            }
+
+            // Center Theme Emblem
+            if size >= 22 {
+                Image(systemName: centerSymbolName)
+                    .font(.system(size: size * 0.36, weight: .black))
+                    .foregroundStyle(centerSymbolColor)
+                    .offset(x: theme == .classic ? size * 0.025 : 0)
+                    .rotationEffect(.degrees(rotatesCenterEmblem && isAnimating ? 180 : 0))
+                    .scaleEffect(isAnimating ? 1.08 : 0.90)
+            }
+        }
+        .frame(width: size, height: size)
+
+        Group {
+            if showBackdrop || label != nil {
+                VStack(spacing: 8) {
+                    ringView
+                    if let text = label, !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.95))
+                    }
+                }
+                .padding(.horizontal, label == nil ? 14 : 18)
+                .padding(.vertical, label == nil ? 14 : 12)
+                .background(
+                    ZStack {
+                        Color.black.opacity(0.68)
+                        LinearGradient(
+                            colors: theme.previewGradientColors.map { $0.opacity(0.26) },
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: label == nil ? size : 20, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: theme.cardBorderColors(for: .dark),
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.2
+                        )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: label == nil ? size : 20, style: .continuous))
+                .shadow(color: theme.accentColor.opacity(0.32), radius: 12, y: 4)
+            } else {
+                ringView
+            }
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                isAnimating = true
+            }
+        }
+    }
+}
