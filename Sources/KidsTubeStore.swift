@@ -43,6 +43,7 @@ final class KidsTubeStore: ObservableObject {
     @Published var timeLockReason: String = ""
 
     @Published var isSyncing: Bool = false
+    @Published var feedRefreshGeneration: Int = 0
     @Published var toastMessage: String? = nil
     @Published var toastIsError: Bool = false
 
@@ -85,7 +86,9 @@ final class KidsTubeStore: ObservableObject {
     private var cachedPlaylistIDsByChannel: [String: Set<String>] = [:]
     private var cachedActiveFavoriteIDSet: Set<String> = []
     private var cachedApprovedChannels: [ManagedChannel] = []
+    private var discoveryFeedOrder: [String] = []
     private var cachedApprovedVideos: [ManagedVideo] = []
+    private var cachedDiscoveryVideos: [ManagedVideo] = []
     private var cachedApprovedVideosById: [String: ManagedVideo] = [:]
     private var cachedVisibleCountByChannel: [String: Int] = [:]
     private var cachedCategoryCounts: [LearningCategory: Int] = [:]
@@ -529,6 +532,22 @@ final class KidsTubeStore: ObservableObject {
         }
 
         cachedApprovedVideos = approvedList
+        if discoveryFeedOrder.isEmpty {
+            cachedDiscoveryVideos = approvedList
+        } else {
+            var ordered: [ManagedVideo] = []
+            ordered.reserveCapacity(approvedList.count)
+            var used = Set<String>()
+            for vidId in discoveryFeedOrder {
+                if let vid = approvedById[vidId], used.insert(vidId).inserted {
+                    ordered.append(vid)
+                }
+            }
+            for vid in approvedList where used.insert(vid.id).inserted {
+                ordered.append(vid)
+            }
+            cachedDiscoveryVideos = ordered
+        }
         cachedApprovedVideosById = approvedById
         cachedPendingVideos = pendingList
         cachedApprovedStatusCount = approvedCnt
@@ -651,12 +670,13 @@ final class KidsTubeStore: ObservableObject {
             return Set(pl.videoIDs)
         }()
 
-        // Fast path: no filters active at all
+        // Fast path: general Home discovery feed (respects fresh pull-to-refresh rotation!)
         if selectedCh == nil && selectedCategory == .all && q.isEmpty {
-            return cachedApprovedVideos
+            return cachedDiscoveryVideos
         }
 
-        return cachedApprovedVideos.filter { vid in
+        let sourcePool = (selectedCh == nil && q.isEmpty) ? cachedDiscoveryVideos : cachedApprovedVideos
+        return sourcePool.filter { vid in
             if let selCh = selectedCh {
                 if !videoMatchesChannelForKids(vid, channel: selCh) { return false }
                 if let selPlId = selectedPlaylistId, let plSet = selectedPlVideoIDSet {
@@ -794,6 +814,7 @@ final class KidsTubeStore: ObservableObject {
         selectedChannelId = nil
         selectedPlaylistId = nil
         selectedCategory = .all
+        discoveryFeedOrder = []
         activeVideo = nil
         refreshDailyCountersIfNeeded()
         evaluateScreenTimeLock()
@@ -847,6 +868,7 @@ final class KidsTubeStore: ObservableObject {
 
     func closePlayer() {
         PersistentYouTubePlayerEngine.shared.stopAndPark()
+        AppOrientationDelegate.applyOrientation(.allButUpsideDown)
         isPlayerMinimized = false
         activeVideo = nil
         unsavedWatchTickCounter = 0
@@ -854,15 +876,94 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func pullToRefreshFeed() {
+        Task {
+            await pullToRefreshFeedAsync()
+        }
+    }
+
+    func pullToRefreshFeedAsync() async {
         let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
         if syncConfig.autoSyncEnabled {
             triggerManualFamilySync()
         }
         if targets.isEmpty {
-            rebuildDerivedCache()
-            showToast(language == .vi ? "Đã làm mới danh sách video." : "Video feed refreshed.", isError: false)
+            rotateDiscoveryFeedOrder(pinnedFirstIDs: [])
+            showToast(language == .vi ? "Đã làm mới danh sách đề xuất video!" : "Video feed refreshed!", isError: false)
         } else {
-            syncAllApprovedChannels(silent: false)
+            await syncAllApprovedChannelsAsync(silent: false, rotateFeedOnManualRefresh: true)
+        }
+    }
+
+    /// Builds a fresh, diverse round-robin discovery order across approved channels (putting brand-new & unwatched videos first).
+    private func rotateDiscoveryFeedOrder(pinnedFirstIDs: [String]) {
+        let pool = cachedApprovedVideos
+        guard pool.count > 1 else {
+            discoveryFeedOrder = pool.map { $0.id }
+            feedRefreshGeneration += 1
+            rebuildDerivedCache()
+            return
+        }
+
+        let pinnedSet = Set(pinnedFirstIDs)
+        let cid = activeChild.id
+        let recentlyWatchedIDs = Set(
+            history
+                .filter { $0.childId == cid }
+                .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
+                .prefix(8)
+                .map { $0.videoId }
+        )
+        let previousTopID = cachedDiscoveryVideos.first?.id
+
+        var bucketsByChannel: [String: [ManagedVideo]] = [:]
+        for vid in pool where !pinnedSet.contains(vid.id) {
+            bucketsByChannel[vid.channelId, default: []].append(vid)
+        }
+
+        var shuffledChannels = Array(bucketsByChannel.keys).shuffled()
+        for chId in shuffledChannels {
+            let items = bucketsByChannel[chId] ?? []
+            let fresh = items.filter { !recentlyWatchedIDs.contains($0.id) }.shuffled()
+            let recent = items.filter { recentlyWatchedIDs.contains($0.id) }.shuffled()
+            bucketsByChannel[chId] = fresh + recent
+        }
+
+        var interleaved: [String] = []
+        interleaved.reserveCapacity(pool.count)
+        for pid in pinnedFirstIDs where cachedApprovedVideosById[pid] != nil {
+            interleaved.append(pid)
+        }
+
+        var cursorByChannel: [String: Int] = [:]
+        var madeProgress = true
+        while madeProgress {
+            madeProgress = false
+            for chId in shuffledChannels {
+                let idx = cursorByChannel[chId, default: 0]
+                if let list = bucketsByChannel[chId], idx < list.count {
+                    interleaved.append(list[idx].id)
+                    cursorByChannel[chId] = idx + 1
+                    madeProgress = true
+                }
+            }
+            if shuffledChannels.count > 2 {
+                shuffledChannels.shuffle()
+            }
+        }
+
+        // Guarantee #1 card visibly updates on manual refresh when >= 2 videos exist
+        if pinnedFirstIDs.isEmpty,
+           let prevTop = previousTopID,
+           interleaved.first == prevTop,
+           interleaved.count > 1 {
+            let swapIdx = interleaved.firstIndex(where: { $0 != prevTop }) ?? 1
+            interleaved.swapAt(0, swapIdx)
+        }
+
+        withAnimation(.easeInOut(duration: 0.24)) {
+            discoveryFeedOrder = interleaved
+            feedRefreshGeneration += 1
+            rebuildDerivedCache()
         }
     }
 
@@ -987,6 +1088,7 @@ final class KidsTubeStore: ObservableObject {
         }
         if nextLocked && activeVideo != nil {
             PersistentYouTubePlayerEngine.shared.stopAndPark()
+            AppOrientationDelegate.applyOrientation(.allButUpsideDown)
             isPlayerMinimized = false
             activeVideo = nil
         }
@@ -1731,81 +1833,116 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func syncAllApprovedChannels(silent: Bool = false) {
-        let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
-        guard !targets.isEmpty, !isFullChannelSyncRunning else { return }
+        Task {
+            await syncAllApprovedChannelsAsync(silent: silent, rotateFeedOnManualRefresh: !silent)
+        }
+    }
 
-        // Set flags SYNCHRONOUSLY before spawning Task so rapid .onAppear + scenePhase(.active) never double-fire!
+    func syncAllApprovedChannelsAsync(silent: Bool = false, rotateFeedOnManualRefresh: Bool = false) async {
+        let targets = channels.filter { $0.status == .approved && ($0.isRestrictedToPlaylists || $0.moderationMode != .modeCManual) }
+        guard !targets.isEmpty else {
+            if rotateFeedOnManualRefresh {
+                rotateDiscoveryFeedOrder(pinnedFirstIDs: [])
+            }
+            return
+        }
+        if isFullChannelSyncRunning {
+            if rotateFeedOnManualRefresh {
+                rotateDiscoveryFeedOrder(pinnedFirstIDs: [])
+            }
+            return
+        }
+
         isFullChannelSyncRunning = true
         beginSyncOp()
         let shouldAutoCategorize = autoCategorizeEnabled
-        Task {
-            defer {
-                isFullChannelSyncRunning = false
-                endSyncOp()
-            }
+        let existingIDsBeforeSync = Set(videos.map { $0.id })
 
-            var channelResults: [(String, [ManagedVideo], [ManagedPlaylist]?)] = []
-            await withTaskGroup(of: (String, [ManagedVideo], [ManagedPlaylist]?)?.self) { group in
-                for ch in targets {
-                    group.addTask {
-                        if ch.isRestrictedToPlaylists {
-                            var updatedPls = ch.playlists
-                            var allFetched: [ManagedVideo] = []
-                            for pIdx in updatedPls.indices {
-                                let pl = updatedPls[pIdx]
-                                if let res = try? await YouTubeSyncService.fetchPlaylistVideos(
-                                    playlistId: pl.id,
-                                    for: ch,
-                                    autoCategorize: shouldAutoCategorize,
-                                    limit: 150
-                                ) {
-                                    updatedPls[pIdx].videoIDs = res.videos.map { $0.id }
-                                    updatedPls[pIdx].lastSyncedAt = Date()
-                                    allFetched.append(contentsOf: res.videos)
-                                }
-                            }
-                            return (ch.id, allFetched, updatedPls)
-                        } else {
-                            let status: VideoApprovalStatus = (ch.moderationMode == .modeAAuto) ? .approved : .pending
-                            guard let list = try? await YouTubeSyncService.fetchLatestVideos(
+        defer {
+            isFullChannelSyncRunning = false
+            endSyncOp()
+        }
+
+        var channelResults: [(String, [ManagedVideo], [ManagedPlaylist]?)] = []
+        await withTaskGroup(of: (String, [ManagedVideo], [ManagedPlaylist]?)?.self) { group in
+            for ch in targets {
+                group.addTask {
+                    if ch.isRestrictedToPlaylists {
+                        var updatedPls = ch.playlists
+                        var allFetched: [ManagedVideo] = []
+                        for pIdx in updatedPls.indices {
+                            let pl = updatedPls[pIdx]
+                            if let res = try? await YouTubeSyncService.fetchPlaylistVideos(
+                                playlistId: pl.id,
                                 for: ch,
-                                defaultStatus: status,
                                 autoCategorize: shouldAutoCategorize,
-                                limit: 65
-                            ) else {
-                                return nil
+                                limit: 150
+                            ) {
+                                updatedPls[pIdx].videoIDs = res.videos.map { $0.id }
+                                updatedPls[pIdx].lastSyncedAt = Date()
+                                allFetched.append(contentsOf: res.videos)
                             }
-                            return (ch.id, list, nil)
                         }
+                        return (ch.id, allFetched, updatedPls)
+                    } else {
+                        let status: VideoApprovalStatus = (ch.moderationMode == .modeAAuto) ? .approved : .pending
+                        guard let list = try? await YouTubeSyncService.fetchLatestVideos(
+                            for: ch,
+                            defaultStatus: status,
+                            autoCategorize: shouldAutoCategorize,
+                            limit: 65
+                        ) else {
+                            return nil
+                        }
+                        return (ch.id, list, nil)
                     }
                 }
-                for await tuple in group {
-                    if let tuple = tuple { channelResults.append(tuple) }
+            }
+            for await tuple in group {
+                if let tuple = tuple { channelResults.append(tuple) }
+            }
+        }
+
+        var addedTotal = 0
+        var newlyAddedApprovedIDs: [String] = []
+        for (chId, fetched, updatedPlaylists) in channelResults {
+            let isPlaylistBatch = updatedPlaylists != nil
+            for item in fetched where !existingIDsBeforeSync.contains(item.id) {
+                if item.status == .approved || isPlaylistBatch {
+                    newlyAddedApprovedIDs.append(item.id)
                 }
             }
-
-            var addedTotal = 0
-            for (chId, fetched, updatedPlaylists) in channelResults {
-                let isPlaylistBatch = updatedPlaylists != nil
-                addedTotal += mergeVideos(fetched, forcePlaylistApproval: isPlaylistBatch)
-                if let idx = channels.firstIndex(where: { $0.id == chId }) {
-                    if let pls = updatedPlaylists {
-                        channels[idx].approvedPlaylists = pls
-                    }
-                    channels[idx].lastSyncedAt = Date()
+            addedTotal += mergeVideos(fetched, forcePlaylistApproval: isPlaylistBatch)
+            if let idx = channels.firstIndex(where: { $0.id == chId }) {
+                if let pls = updatedPlaylists {
+                    channels[idx].approvedPlaylists = pls
                 }
+                channels[idx].lastSyncedAt = Date()
             }
-            lastGlobalSyncAt = Date()
-            saveToDisk()
+        }
+        lastGlobalSyncAt = Date()
+        saveToDisk()
 
-            if !silent || addedTotal > 0 {
-                showToast(
-                    language == .vi
-                        ? (addedTotal > 0 ? "Đã tự cập nhật & phân loại \(addedTotal) video mới." : "Danh sách video đã mới nhất.")
-                        : (addedTotal > 0 ? "Auto-refreshed & categorized \(addedTotal) new videos." : "Video feed is up to date."),
-                    isError: false
-                )
+        if rotateFeedOnManualRefresh {
+            rotateDiscoveryFeedOrder(pinnedFirstIDs: newlyAddedApprovedIDs)
+        }
+
+        if !silent || addedTotal > 0 {
+            let msg: String
+            if addedTotal > 0 {
+                msg = language == .vi
+                    ? "Đã cập nhật & phân loại \(addedTotal) video mới!"
+                    : "Updated & categorized \(addedTotal) new videos!"
+            } else if rotateFeedOnManualRefresh {
+                msg = language == .vi
+                    ? "Đã làm mới danh sách đề xuất video!"
+                    : "Video feed refreshed with fresh picks!"
+            } else {
+                msg = language == .vi
+                    ? "Danh sách video đã mới nhất."
+                    : "Video feed is up to date."
             }
+            showToast(msg, isError: false)
         }
     }
 

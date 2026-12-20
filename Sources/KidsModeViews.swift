@@ -18,7 +18,24 @@ private struct ScrollOffsetAnchor: View {
                 value: proxy.frame(in: .named("kidsScrollSpace")).minY
             )
         }
-        .frame(height: 0)
+        .frame(height: 1)
+    }
+}
+
+private struct KidsPullToRefreshModifier: ViewModifier {
+    let onRefresh: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.refreshable {
+                await MainActor.run {
+                    HapticFeedback.impactLight()
+                }
+                await onRefresh()
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -212,16 +229,19 @@ struct KidsTubeRootView: View {
                     isChromeHidden = false
                 }
             }
-            let clampedPull = min(offset, 110)
-            if abs(clampedPull - pullDownDistance) >= 2 || (clampedPull <= 2 && pullDownDistance > 0) {
-                pullDownDistance = clampedPull <= 2 ? 0 : clampedPull
-            }
-            if offset >= 68 && !pullRefreshArmed && !store.isSyncing {
-                pullRefreshArmed = true
-                HapticFeedback.impactLight()
-                store.pullToRefreshFeed()
-            } else if offset <= 10 && pullRefreshArmed {
-                pullRefreshArmed = false
+            if #unavailable(iOS 16.0) {
+                let clampedPull = min(offset, 110)
+                if abs(clampedPull - pullDownDistance) >= 2 || (clampedPull <= 2 && pullDownDistance > 0) {
+                    pullDownDistance = clampedPull <= 2 ? 0 : clampedPull
+                }
+                if offset >= 48 && !pullRefreshArmed && !store.isSyncing {
+                    pullRefreshArmed = true
+                    HapticFeedback.impactLight()
+                    homeDisplayLimit = 48
+                    store.pullToRefreshFeed()
+                } else if offset <= 10 && pullRefreshArmed {
+                    pullRefreshArmed = false
+                }
             }
             lastScrollY = 0
             return
@@ -257,7 +277,7 @@ struct KidsTubeRootView: View {
     @ViewBuilder
     private var pullToRefreshHeader: some View {
         let isPulling = pullDownDistance > 12
-        let isReady = pullDownDistance >= 68 || pullRefreshArmed
+        let isReady = pullDownDistance >= 48 || pullRefreshArmed
         if store.isSyncing || isPulling {
             HStack(spacing: 8) {
                 if store.isSyncing {
@@ -609,9 +629,13 @@ struct KidsTubeRootView: View {
                 .buttonStyle(.plain)
             }
 
-            // Refresh Icon Button
+            // Refresh Icon Button (Live Sync + Fresh Discovery Feed Rotation)
             Button {
-                store.syncAllApprovedChannels(silent: false)
+                HapticFeedback.impactLight()
+                homeDisplayLimit = 48
+                Task {
+                    await store.pullToRefreshFeedAsync()
+                }
             } label: {
                 Group {
                     if store.isSyncing {
@@ -905,6 +929,11 @@ struct KidsTubeRootView: View {
                 }
             }
         }
+        .coordinateSpace(name: "kidsScrollSpace")
+        .modifier(KidsPullToRefreshModifier {
+            homeDisplayLimit = 48
+            await store.pullToRefreshFeedAsync()
+        })
     }
 
     // MARK: - Tab 2: Visual Learning Categories Grid
@@ -1046,6 +1075,10 @@ struct KidsTubeRootView: View {
                 }
             }
         }
+        .coordinateSpace(name: "kidsScrollSpace")
+        .modifier(KidsPullToRefreshModifier {
+            await store.pullToRefreshFeedAsync()
+        })
     }
 
     // MARK: - Tab 4: Favorites
@@ -1092,6 +1125,10 @@ struct KidsTubeRootView: View {
                 }
             }
         }
+        .coordinateSpace(name: "kidsScrollSpace")
+        .modifier(KidsPullToRefreshModifier {
+            await store.pullToRefreshFeedAsync()
+        })
     }
 
     // MARK: - Tab 5: Watch History

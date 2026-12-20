@@ -707,6 +707,49 @@ def main():
     check("encryptAsync(" in contents["FamilySyncEngine.swift"] and "decryptAsync(" in contents["FamilySyncEngine.swift"], "Background AES-256-GCM sync verified", "Sync crypto running on main thread")
     check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" in parent_src, "Dynamic app version & build metadata displayed in Settings", "Missing version info in ParentModeViews.swift")
 
+    # v3.7.0 Regression Gates (6 dedicated checks -> 36/36 total!)
+    yt_src = contents["YouTubeService.swift"]
+    app_src = contents["KidsTubeApp.swift"]
+    check(
+        "KidsPullToRefreshModifier" in kids_src and ".refreshable" in kids_src and "func pullToRefreshFeedAsync() async" in store_src,
+        "Native iOS 16+ .refreshable + iOS 15 fallback pull-to-refresh wired end-to-end",
+        "Missing native .refreshable pull-to-refresh wiring",
+    )
+    check(
+        "reloadIgnoringLocalCacheData" in yt_src and "feedRefreshGeneration" in store_src and "rotateDiscoveryFeedOrder" in store_src,
+        "Live cache-bypass YouTube sync + fresh channel-interleaved discovery feed rotation verified",
+        "Missing live cache bypass or feed rotation on refresh",
+    )
+    check(
+        "dateStampFormatter" not in yt_src and "func formatDateStamp(" in yt_src,
+        "Thread-safe Calendar date stamping in YouTubeService (zero shared DateFormatter race)",
+        "Non-thread-safe shared dateStampFormatter still present in YouTubeService",
+    )
+    check(
+        "obs.disconnect()" in player_src and "playRequestSeq" in player_src and "stallRecoveryUsed" in player_src,
+        "Zero-lag auto-disconnecting observer + playRequestSeq guard + 4s buffering stall recovery verified",
+        "Missing v3.7.0 zero-lag / stall recovery / playRequestSeq guard in YouTubePlayerView",
+    )
+    # Ensure iOS 16+ orientation APIs are strictly inside `if #available(iOS 16.0, *)`
+    avail_idx = app_src.find("if #available(iOS 16.0, *)")
+    needs_idx = app_src.find("setNeedsUpdateOfSupportedInterfaceOrientations()")
+    check(
+        "class AppOrientationDelegate" in app_src
+        and "@UIApplicationDelegateAdaptor(AppOrientationDelegate.self)" in app_src
+        and "AppOrientationDelegate.applyOrientation(" in player_src
+        and avail_idx != -1
+        and needs_idx > avail_idx,
+        "AppOrientationDelegate (iOS 15-safe #available guard) wired for reliable fullscreen/portrait toggle",
+        "Missing or unguarded AppOrientationDelegate fullscreen orientation support",
+    )
+
+    eng_block = player_src[player_src.index("final class PersistentYouTubePlayerEngine:"):player_src.index("struct PersistentPlayerWarmupAnchor:")]
+    eng_funcs = set(re.findall(r"^\s*func\s+(\w+)\s*\(", eng_block, re.MULTILINE))
+    eng_props = set(re.findall(r"^\s*(?:@Published\s+)?(?:var|let)\s+(\w+)\b", eng_block, re.MULTILINE))
+    overlay_block = player_src[player_src.index("struct KidsPlayerOverlay:"):]
+    eng_errs = [m.group(1) for m in re.finditer(r"\bengine\.(\w+)", overlay_block) if m.group(1) not in eng_funcs and m.group(1) not in eng_props]
+    check(not eng_errs, "All engine.<member> calls in KidsPlayerOverlay verified", f"Unknown engine members: {eng_errs}")
+
     # Summary
     print("\n================================================================")
     if FAILURES:

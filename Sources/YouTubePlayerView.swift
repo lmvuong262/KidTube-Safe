@@ -75,6 +75,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     private var isEngineBooted: Bool = false
     private var isPlayerReady: Bool = false
     private var currentVideoID: String = ""
+    private var activePlaySeq: Int = 0
     private var warmedSeedVideoID: String = ""
     private var pendingPlayRequest: (videoId: String, startSeconds: Int)? = nil
     private var isPlaybackActive: Bool = false
@@ -154,6 +155,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             ensureWebViewAttached(to: vp)
         }
 
+        activePlaySeq += 1
+        let reqSeq = activePlaySeq
+
         if isPlayerReady {
             let canInstantStartCued = (videoId == warmedSeedVideoID && currentVideoID == videoId && safeStart == 0)
             currentVideoID = videoId
@@ -162,13 +166,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             let js: String
             if canInstantStartCued {
-                js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued('\(videoId)'); true; } else { false; }"
+                js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued('\(videoId)', \(reqSeq)); true; } else { false; }"
             } else {
-                js = "if (typeof window.bapBoLoadVideo === 'function') { window.bapBoLoadVideo('\(videoId)', \(safeStart)); true; } else { false; }"
+                js = "if (typeof window.bapBoLoadVideo === 'function') { window.bapBoLoadVideo('\(videoId)', \(safeStart), \(reqSeq)); true; } else { false; }"
             }
             wv.evaluateJavaScript(js) { [weak self] result, error in
                 Task { @MainActor [weak self] in
-                    guard let self = self else { return }
+                    guard let self = self, self.activePlaySeq == reqSeq else { return }
                     let ok = (result as? Bool) == true && error == nil
                     if !ok {
                         self.bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
@@ -179,7 +183,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             pendingPlayRequest = (videoId, safeStart)
             currentVideoID = videoId
             if videoId == warmedSeedVideoID && safeStart == 0 {
-                wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)'); }", completionHandler: nil)
+                wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)', \(reqSeq)); }", completionHandler: nil)
             }
         } else {
             pendingPlayRequest = nil
@@ -300,6 +304,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func retryCurrentVideo() {
         guard !currentVideoID.isEmpty else { return }
+        activePlaySeq += 1
+        playbackError = false
+        isStartingPlayback = true
+        scheduleLoadingSafetyDismiss()
         let resumeAt = Int(timeline.currentTime)
         bootEngine(videoId: currentVideoID, startSeconds: resumeAt, autoplay: true)
     }
@@ -423,10 +431,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             var usedMutedFallback = false;
             var shouldAutoplayOnReady = \(autoplay ? "true" : "false");
             var targetVideoId = '\(videoId)';
+            var playRequestSeq = \(activePlaySeq);
             var switchGuardUntil = 0;
+            var lastReportedSec = -1;
+            var lastReportedState = -99;
+            var bufferingStreak = 0;
+            var lastTickTimeVal = -1;
+            var stallRecoveryUsed = false;
 
             function postMsg(obj) {
-              try { window.webkit.messageHandlers.bapBoPlayer.postMessage(obj); } catch (e) {}
+              try {
+                if (obj && typeof obj === 'object') {
+                  obj.seq = playRequestSeq;
+                }
+                window.webkit.messageHandlers.bapBoPlayer.postMessage(obj);
+              } catch (e) {}
             }
 
             function clearRetryTimers() {
@@ -470,10 +489,32 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     var t = Number(player.getCurrentTime() || 0);
                     var d = Number(player.getDuration() || 0);
                     var st = (typeof player.getPlayerState === 'function') ? player.getPlayerState() : -1;
-                    postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
+
+                    // Automatic Buffering Stall Recovery: break 4s+ WebKit HLS/DASH stall cleanly
+                    if (st === 3 && Math.abs(t - lastTickTimeVal) < 0.05) {
+                      bufferingStreak++;
+                      if (bufferingStreak >= 4 && !stallRecoveryUsed) {
+                        stallRecoveryUsed = true;
+                        bufferingStreak = 0;
+                        try {
+                          if (typeof player.seekTo === 'function') player.seekTo(Math.max(0, t + 0.05), true);
+                          if (typeof player.playVideo === 'function') player.playVideo();
+                        } catch (err) {}
+                      }
+                    } else if (st === 1) {
+                      bufferingStreak = 0;
+                    }
+                    lastTickTimeVal = t;
+
+                    var secFloor = Math.floor(t);
+                    if (secFloor !== lastReportedSec || st !== lastReportedState) {
+                      lastReportedSec = secFloor;
+                      lastReportedState = st;
+                      postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
+                    }
                   } catch (e) {}
                 }
-              }, 500);
+              }, 1000);
             }
 
             function attemptPlay(allowMutedFallback) {
@@ -529,27 +570,38 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               retryTimers.push(setTimeout(function() { attemptPlay(true); }, d0 + 900));
             }
 
-            window.bapBoKickAutoplay = function(vid) {
+            window.bapBoKickAutoplay = function(vid, seq) {
               if (vid) targetVideoId = vid;
+              if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               if (player && !hasStartedPlaying) {
                 attemptPlay(false);
               }
             };
 
-            window.bapBoStartCued = function(vid) {
+            window.bapBoStartCued = function(vid, seq) {
               if (vid) targetVideoId = vid;
+              if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               switchGuardUntil = 0;
+              bufferingStreak = 0;
+              stallRecoveryUsed = false;
+              lastReportedSec = -1;
+              lastReportedState = -99;
               if (!player) return;
               startProgressPolling();
               scheduleFastAutoplayWatchdog(0);
             };
 
-            window.bapBoLoadVideo = function(vid, startSec) {
+            window.bapBoLoadVideo = function(vid, startSec, seq) {
               targetVideoId = vid;
+              if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               switchGuardUntil = Date.now() + 300;
+              bufferingStreak = 0;
+              stallRecoveryUsed = false;
+              lastReportedSec = -1;
+              lastReportedState = -99;
               if (player && typeof player.loadVideoById === 'function') {
                 clearRetryTimers();
                 hasStartedPlaying = false;
@@ -560,7 +612,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 } catch (e) {}
                 player.loadVideoById({ videoId: vid, startSeconds: startSec || 0 });
                 startProgressPolling();
-                // Wait 260ms before first watchdog check so we never read the PREVIOUS video's state === 1!
                 scheduleFastAutoplayWatchdog(260);
               }
             };
@@ -1038,12 +1089,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               videoHooked = video;
               var pulseClean = function() {
                 cleanEmbedDOM();
-                setTimeout(cleanEmbedDOM, 50);
-                setTimeout(cleanEmbedDOM, 180);
+                setTimeout(cleanEmbedDOM, 120);
               };
               video.addEventListener('pause', pulseClean, true);
-              video.addEventListener('play', pulseClean, true);
-              video.addEventListener('playing', pulseClean, true);
               video.addEventListener('loadeddata', pulseClean, true);
               video.addEventListener('ended', pulseClean, true);
             }
@@ -1060,7 +1108,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         cleanTimer = setTimeout(function() {
           cleanTimer = null;
           cleanEmbedDOM();
-        }, 80);
+        }, 140);
       }
 
       cleanEmbedDOM();
@@ -1069,6 +1117,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         document.addEventListener('DOMContentLoaded', cleanEmbedDOM);
         window.addEventListener('load', cleanEmbedDOM);
 
+        // Hydrate-only observer: automatically disconnects after 3.5s so caption updates NEVER burn CPU during 60fps playback!
         var startObserver = function() {
           var target = document.documentElement || document.body;
           if (!target || typeof MutationObserver !== 'function') return;
@@ -1076,6 +1125,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             if (!isCleaning) scheduleClean();
           });
           obs.observe(target, { childList: true, subtree: true });
+          setTimeout(function() {
+            try { obs.disconnect(); } catch (e) {}
+          }, 3500);
         };
         if (document.documentElement) {
           startObserver();
@@ -1083,9 +1135,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           document.addEventListener('DOMContentLoaded', startObserver, { once: true });
         }
 
-        setTimeout(cleanEmbedDOM, 120);
-        setTimeout(cleanEmbedDOM, 380);
-        setTimeout(cleanEmbedDOM, 900);
+        setTimeout(cleanEmbedDOM, 150);
+        setTimeout(cleanEmbedDOM, 650);
         setTimeout(cleanEmbedDOM, 1800);
       }
     })();
@@ -1103,10 +1154,14 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
         let currentVal = (body["current"] as? Double) ?? 0
         let stateVal = (body["state"] as? Int) ?? -1
         let msgVideoId = (body["videoId"] as? String) ?? ""
+        let msgSeq = (body["seq"] as? Int) ?? 0
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            // Ignore stale callbacks from a previous video while switching
+            // Ignore stale callbacks from an earlier play request or previous video!
+            if type != "ready" && msgSeq > 0 && self.activePlaySeq > 0 && msgSeq != self.activePlaySeq {
+                return
+            }
             if !msgVideoId.isEmpty && !self.currentVideoID.isEmpty && msgVideoId != self.currentVideoID {
                 return
             }
@@ -1350,25 +1405,34 @@ private struct NativePlayerScrubberBar: View {
 
                 Button(action: onToggleMute) {
                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(isMuted ? accent : .white)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.32))
+                        .clipShape(Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 Button(action: onToggleCaptions) {
                     Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.88))
-                        .frame(width: 30, height: 30)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.92))
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.32))
+                        .clipShape(Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 Button(action: onToggleOrientation) {
                     Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.42))
+                        .clipShape(Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -2366,6 +2430,9 @@ struct KidsPlayerOverlay: View {
         controlsAutoHideTask?.cancel()
         showControls = false
         showUpNextDrawer = false
+        if AppOrientationDelegate.orientationLock != .allButUpsideDown {
+            requestOrientation(landscape: false)
+        }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             minimizeDragY = 0
             miniPlayerDrag = .zero
@@ -2455,19 +2522,22 @@ struct KidsPlayerOverlay: View {
     }
 
     private func requestOrientation(landscape: Bool) {
-        if #available(iOS 16.0, *) {
-            if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-                let prefs = UIWindowScene.GeometryPreferences.iOS(
-                    interfaceOrientations: landscape ? .landscapeRight : .portrait
-                )
-                scene.requestGeometryUpdate(prefs) { _ in }
+        if landscape {
+            AppOrientationDelegate.applyOrientation(.landscapeRight)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if AppOrientationDelegate.orientationLock == .landscapeRight {
+                    AppOrientationDelegate.orientationLock = .landscape
+                }
             }
         } else {
-            let value = landscape
-                ? UIInterfaceOrientation.landscapeRight.rawValue
-                : UIInterfaceOrientation.portrait.rawValue
-            UIDevice.current.setValue(value, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
+            AppOrientationDelegate.applyOrientation(.portrait)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if AppOrientationDelegate.orientationLock == .portrait {
+                    AppOrientationDelegate.orientationLock = .allButUpsideDown
+                }
+            }
         }
     }
 

@@ -129,6 +129,8 @@ private struct ParsedYouTubeVideoItem {
 enum YouTubeSyncService {
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
         cfg.timeoutIntervalForRequest = 14
         cfg.timeoutIntervalForResource = 28
         return URLSession(configuration: cfg)
@@ -284,7 +286,7 @@ enum YouTubeSyncService {
                 // Descending synthetic date older than current uploads so catalog order stays intact
                 let daysBack = 30 + idx
                 if let synthetic = Calendar.current.date(byAdding: .day, value: -daysBack, to: Date()) {
-                    published = dateStampFormatter.string(from: synthetic)
+                    published = formatDateStamp(synthetic)
                 } else {
                     published = today
                 }
@@ -634,7 +636,9 @@ enum YouTubeSyncService {
             throw NSError(domain: "BapBoPlaylist", code: -11, userInfo: [NSLocalizedDescriptionKey: "URL Playlist không hợp lệ."])
         }
 
-        let (data, response) = try await session.data(from: rssURL)
+        var plRssReq = URLRequest(url: rssURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+        plRssReq.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await session.data(for: plRssReq)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw NSError(domain: "BapBoPlaylist", code: -12, userInfo: [NSLocalizedDescriptionKey: "Không tải được Playlist. Hãy kiểm tra Playlist đang để Công khai (Public) hoặc Không công khai (Unlisted)."])
         }
@@ -683,8 +687,9 @@ enum YouTubeSyncService {
             return nil
         }
 
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
         req.httpMethod = "POST"
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.httpBody = jsonData
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -825,7 +830,7 @@ enum YouTubeSyncService {
             // Keep playlist track order cleanly descending by date key
             let dateKey: String
             if let d = Calendar.current.date(byAdding: .day, value: -idx, to: now) {
-                dateKey = dateStampFormatter.string(from: d)
+                dateKey = formatDateStamp(d)
             } else {
                 dateKey = currentDateStamp()
             }
@@ -849,7 +854,8 @@ enum YouTubeSyncService {
     // MARK: - Internal HTML & RSS Helpers
 
     private static func fetchDesktopHTML(from url: URL) async throws -> String {
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
         req.setValue(consentCookie, forHTTPHeaderField: "Cookie")
@@ -865,7 +871,9 @@ enum YouTubeSyncService {
     private static func fetchChannelRSSEntries(for channel: ManagedChannel) async -> [ParsedRSSEntry] {
         guard let rssURL = channel.rssURL else { return [] }
         do {
-            let (data, response) = try await session.data(from: rssURL)
+            var req = URLRequest(url: rssURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return []
             }
@@ -1068,15 +1076,15 @@ enum YouTubeSyncService {
         return nil
     }
 
-    private static let dateStampFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
+    private static func formatDateStamp(_ date: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+    }
 
     private static func currentDateStamp() -> String {
-        dateStampFormatter.string(from: Date())
+        formatDateStamp(Date())
     }
 
     // MARK: - Robust JSON Extraction & Recursive Channel Renderer Parser
