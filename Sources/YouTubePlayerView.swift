@@ -48,6 +48,89 @@ final class PlayerTimelineState: ObservableObject {
     @Published var duration: Double = 0
 }
 
+// MARK: - Video Quality & Caption Preferences Models
+
+enum VideoQualityOption: String, CaseIterable, Identifiable, Equatable {
+    case auto = "default"
+    case hd1080 = "hd1080"
+    case hd720 = "hd720"
+    case large480 = "large"
+    case medium360 = "medium"
+    case small240 = "small"
+
+    var id: String { rawValue }
+
+    var shortBadge: String {
+        switch self {
+        case .auto: return "Auto"
+        case .hd1080: return "1080p"
+        case .hd720: return "720p"
+        case .large480: return "480p"
+        case .medium360: return "360p"
+        case .small240: return "240p"
+        }
+    }
+
+    func title(lang: AppLanguage) -> String {
+        switch self {
+        case .auto: return lang == .vi ? "Tự động (Khuyên dùng)" : "Auto (Recommended)"
+        case .hd1080: return "1080p Full HD"
+        case .hd720: return "720p HD"
+        case .large480: return lang == .vi ? "480p Tiêu chuẩn" : "480p Standard"
+        case .medium360: return lang == .vi ? "360p Tiết kiệm" : "360p Data Saver"
+        case .small240: return lang == .vi ? "240p Mạng yếu" : "240p Low Bandwidth"
+        }
+    }
+
+    static func fromYouTubeCode(_ raw: String) -> VideoQualityOption? {
+        switch raw.lowercased() {
+        case "highres", "hd2160", "hd1440", "hd1080": return .hd1080
+        case "hd720": return .hd720
+        case "large": return .large480
+        case "medium": return .medium360
+        case "small", "tiny": return .small240
+        case "default", "auto": return .auto
+        default: return nil
+        }
+    }
+}
+
+struct CaptionTrackOption: Identifiable, Equatable {
+    let languageCode: String
+    let displayName: String
+    var id: String { languageCode }
+}
+
+enum CaptionSizeOption: Int, CaseIterable, Identifiable, Equatable {
+    case small = -1
+    case medium = 0
+    case large = 1
+
+    var id: Int { rawValue }
+
+    var cssScale: Double {
+        switch self {
+        case .small: return 0.85
+        case .medium: return 1.0
+        case .large: return 1.24
+        }
+    }
+
+    func title(lang: AppLanguage) -> String {
+        switch self {
+        case .small: return lang == .vi ? "Nhỏ" : "Small"
+        case .medium: return lang == .vi ? "Vừa" : "Medium"
+        case .large: return lang == .vi ? "Lớn" : "Large"
+        }
+    }
+}
+
+private enum PlayerSettingsTab: String, CaseIterable, Identifiable {
+    case quality
+    case captions
+    var id: String { rawValue }
+}
+
 // MARK: - Persistent Pre-Warmed Clean YouTube Engine (Zero Logo, Zero "More Videos", Instant 60fps Playback)
 
 @MainActor
@@ -65,7 +148,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     @Published var isBuffering: Bool = false
     @Published var isStartingPlayback: Bool = false
     @Published var isMuted: Bool = false
-    @Published var captionsEnabled: Bool = false
+    @Published var captionsEnabled: Bool = UserDefaults.standard.bool(forKey: "bapbotv_captions_enabled")
+    @Published var selectedQuality: VideoQualityOption = VideoQualityOption(rawValue: UserDefaults.standard.string(forKey: "bapbotv_preferred_quality") ?? "default") ?? .auto
+    @Published var activePlaybackQuality: VideoQualityOption = .auto
+    @Published var availableQualities: [VideoQualityOption] = []
+    @Published var availableCaptionTracks: [CaptionTrackOption] = []
+    @Published var activeCaptionLanguage: String = UserDefaults.standard.string(forKey: "bapbotv_caption_lang") ?? ""
+    @Published var captionSize: CaptionSizeOption = CaptionSizeOption(rawValue: UserDefaults.standard.integer(forKey: "bapbotv_caption_size")) ?? .medium
     @Published var playbackError: Bool = false
 
     private var webView: WKWebView?
@@ -147,6 +236,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isMuted = false
         timeline.currentTime = Double(safeStart)
         timeline.duration = 0
+        availableQualities = []
+        availableCaptionTracks = []
         lastSavedProgressSecond = -10
         scheduleLoadingSafetyDismiss()
 
@@ -294,10 +385,54 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     func toggleCaptions() {
-        captionsEnabled.toggle()
-        let flag = captionsEnabled ? "true" : "false"
+        setCaptionsEnabled(!captionsEnabled)
+    }
+
+    func setCaptionsEnabled(_ enabled: Bool) {
+        captionsEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "bapbotv_captions_enabled")
+        let flag = enabled ? "true" : "false"
+        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        let scale = captionSize.cssScale
+        let sizeCode = captionSize.rawValue
         webView?.evaluateJavaScript(
-            "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag)); }",
+            "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag), '\(safeLang)', \(sizeCode), \(scale)); }",
+            completionHandler: nil
+        )
+    }
+
+    func selectCaptionTrack(_ languageCode: String) {
+        activeCaptionLanguage = languageCode
+        UserDefaults.standard.set(languageCode, forKey: "bapbotv_caption_lang")
+        setCaptionsEnabled(true)
+    }
+
+    func setCaptionSize(_ size: CaptionSizeOption) {
+        captionSize = size
+        UserDefaults.standard.set(size.rawValue, forKey: "bapbotv_caption_size")
+        let flag = captionsEnabled ? "true" : "false"
+        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        webView?.evaluateJavaScript(
+            "if (typeof window.bapBoSetCaptions === 'function') { window.bapBoSetCaptions(\(flag), '\(safeLang)', \(size.rawValue), \(size.cssScale)); }",
+            completionHandler: nil
+        )
+    }
+
+    func setQuality(_ option: VideoQualityOption) {
+        selectedQuality = option
+        UserDefaults.standard.set(option.rawValue, forKey: "bapbotv_preferred_quality")
+        if option != .auto {
+            activePlaybackQuality = option
+        }
+        webView?.evaluateJavaScript(
+            "if (typeof window.bapBoSetQuality === 'function') { window.bapBoSetQuality('\(option.rawValue)'); }",
+            completionHandler: nil
+        )
+    }
+
+    func refreshPlayerMetadata() {
+        webView?.evaluateJavaScript(
+            "if (typeof window.bapBoQueryMeta === 'function') { window.bapBoQueryMeta(); }",
             completionHandler: nil
         )
     }
@@ -382,6 +517,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
         let safeStart = max(0, startSeconds)
         let autoplayFlag = autoplay ? 1 : 0
+        let ccFlag = captionsEnabled ? 1 : 0
+        let initialQualityCode = selectedQuality.rawValue
+        let initialCaptionLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        let initialCaptionSize = captionSize.rawValue
+        let initialCaptionScale = captionSize.cssScale
         let encodedOrigin = "https%3A%2F%2Fwww.youtube-nocookie.com"
 
         let html = """
@@ -418,7 +558,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         <body>
           <iframe
             id="player"
-            src="https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=\(autoplayFlag)&controls=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&start=\(safeStart)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
+            src="https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=\(autoplayFlag)&controls=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=\(ccFlag)&start=\(safeStart)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             referrerpolicy="strict-origin-when-cross-origin">
           </iframe>
@@ -670,27 +810,134 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
             };
 
-            window.bapBoSetCaptions = function(enabled) {
+            var preferredQuality = '\(initialQualityCode)';
+            var captionsPrefEnabled = \(captionsEnabled ? "true" : "false");
+            var captionsPrefLang = '\(initialCaptionLang)';
+            var captionsPrefSize = \(initialCaptionSize);
+            var captionsPrefScale = \(initialCaptionScale);
+
+            function broadcastCaptionStyleToIframe() {
+              try {
+                var f = document.getElementById('player');
+                if (f && f.contentWindow) {
+                  f.contentWindow.postMessage(JSON.stringify({
+                    __bapBoCaptionCmd: true,
+                    enabled: !!captionsPrefEnabled,
+                    fontScale: Number(captionsPrefScale || 1.0)
+                  }), '*');
+                }
+              } catch (e) {}
+            }
+
+            function reportQualityAndCaptionsMeta() {
               if (!player) return;
               try {
-                if (enabled) {
+                var activeQ = (typeof player.getPlaybackQuality === 'function') ? String(player.getPlaybackQuality() || 'default') : 'default';
+                var availQ = (typeof player.getAvailableQualityLevels === 'function') ? (player.getAvailableQualityLevels() || []) : [];
+                postMsg({ type: 'qualityInfo', active: activeQ, available: availQ, videoId: targetVideoId });
+              } catch (e) {}
+              try {
+                var rawTracks = (typeof player.getOption === 'function') ? (player.getOption('captions', 'tracklist') || []) : [];
+                var tracks = [];
+                if (Array.isArray(rawTracks)) {
+                  for (var i = 0; i < rawTracks.length; i++) {
+                    var tr = rawTracks[i];
+                    if (tr && tr.languageCode) {
+                      tracks.push({
+                        code: String(tr.languageCode),
+                        name: String(tr.displayName || tr.languageName || tr.languageCode)
+                      });
+                    }
+                  }
+                }
+                var curTrack = (typeof player.getOption === 'function') ? player.getOption('captions', 'track') : null;
+                var curLang = (curTrack && curTrack.languageCode) ? String(curTrack.languageCode) : '';
+                postMsg({ type: 'captionInfo', tracks: tracks, activeLang: curLang, videoId: targetVideoId });
+              } catch (e) {}
+            }
+
+            function applySavedPreferencesToPlayer(nudgeBuffer) {
+              if (!player) return;
+              try {
+                if (preferredQuality && preferredQuality !== 'default') {
+                  if (typeof player.setPlaybackQualityRange === 'function') {
+                    player.setPlaybackQualityRange(preferredQuality, preferredQuality);
+                  }
+                  if (typeof player.setPlaybackQuality === 'function') {
+                    player.setPlaybackQuality(preferredQuality);
+                  }
+                } else {
+                  if (typeof player.setPlaybackQualityRange === 'function') {
+                    player.setPlaybackQualityRange('small', 'hd1080');
+                  }
+                  if (typeof player.setPlaybackQuality === 'function') {
+                    player.setPlaybackQuality('default');
+                  }
+                }
+                if (nudgeBuffer && typeof player.getCurrentTime === 'function' && typeof player.seekTo === 'function') {
+                  var nowT = Number(player.getCurrentTime() || 0);
+                  if (nowT > 0.2) {
+                    player.seekTo(nowT, true);
+                  }
+                }
+              } catch (e) {}
+
+              try {
+                if (captionsPrefEnabled) {
                   if (typeof player.loadModule === 'function') player.loadModule('captions');
-                  if (typeof player.setOption === 'function') player.setOption('captions', 'reload', true);
+                  if (typeof player.setOption === 'function') {
+                    player.setOption('captions', 'fontSize', captionsPrefSize);
+                    if (captionsPrefLang) {
+                      player.setOption('captions', 'track', { languageCode: captionsPrefLang });
+                    }
+                    player.setOption('captions', 'reload', true);
+                  }
                 } else {
                   if (typeof player.unloadModule === 'function') player.unloadModule('captions');
                 }
               } catch (e) {}
+
+              broadcastCaptionStyleToIframe();
+              setTimeout(broadcastCaptionStyleToIframe, 220);
+            }
+
+            window.bapBoSetCaptions = function(enabled, langCode, fontSizeCode, fontScale) {
+              captionsPrefEnabled = !!enabled;
+              if (typeof langCode === 'string') captionsPrefLang = langCode;
+              if (typeof fontSizeCode === 'number') captionsPrefSize = fontSizeCode;
+              if (typeof fontScale === 'number') captionsPrefScale = fontScale;
+              applySavedPreferencesToPlayer(false);
+              setTimeout(reportQualityAndCaptionsMeta, 300);
+            };
+
+            window.bapBoSetQuality = function(q) {
+              preferredQuality = q || 'default';
+              applySavedPreferencesToPlayer(true);
+              setTimeout(reportQualityAndCaptionsMeta, 350);
+              setTimeout(reportQualityAndCaptionsMeta, 1200);
+            };
+
+            window.bapBoQueryMeta = function() {
+              if (player && typeof player.loadModule === 'function' && captionsPrefEnabled) {
+                try { player.loadModule('captions'); } catch (e) {}
+              }
+              broadcastCaptionStyleToIframe();
+              reportQualityAndCaptionsMeta();
             };
 
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
                 events: {
                   onReady: function(e) {
+                    broadcastCaptionStyleToIframe();
                     postMsg({ type: 'ready' });
                     if (shouldAutoplayOnReady) {
                       startProgressPolling();
                       scheduleFastAutoplayWatchdog(0);
                     }
+                  },
+                  onPlaybackQualityChange: function(e) {
+                    reportQualityAndCaptionsMeta();
                   },
                   onStateChange: function(e) {
                     if (!isTargetVideoActive()) {
@@ -701,6 +948,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                       hasStartedPlaying = true;
                       clearRetryTimers();
                       startProgressPolling();
+                      applySavedPreferencesToPlayer(false);
+                      setTimeout(reportQualityAndCaptionsMeta, 350);
+                      setTimeout(reportQualityAndCaptionsMeta, 1400);
                       var dNow = 0;
                       try { dNow = Number(player.getDuration() || 0); } catch (err) {}
                       if (usedMutedFallback) {
@@ -894,9 +1144,16 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
           position: fixed !important;
           left: 0 !important;
           right: 0 !important;
-          bottom: 4% !important;
+          bottom: 7% !important;
           pointer-events: none !important;
           z-index: 10 !important;
+          transform: scale(var(--bapbo-cc-scale, 1)) !important;
+          transform-origin: center bottom !important;
+        }
+        html[data-bapbo-cc="off"] .ytp-caption-window-container {
+          display: none !important;
+          opacity: 0 !important;
+          visibility: hidden !important;
         }
       `;
 
@@ -1114,6 +1371,20 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
       cleanEmbedDOM();
       if (!window.__bapBoStripInstalled) {
         window.__bapBoStripInstalled = true;
+        window.addEventListener('message', function(ev) {
+          try {
+            var data = (typeof ev.data === 'string') ? JSON.parse(ev.data) : ev.data;
+            if (data && data.__bapBoCaptionCmd) {
+              var root = document.documentElement;
+              if (root) {
+                root.setAttribute('data-bapbo-cc', data.enabled ? 'on' : 'off');
+                if (typeof data.fontScale === 'number' && data.fontScale > 0.5 && data.fontScale < 2.0) {
+                  root.style.setProperty('--bapbo-cc-scale', String(data.fontScale));
+                }
+              }
+            }
+          } catch (e) {}
+        });
         document.addEventListener('DOMContentLoaded', cleanEmbedDOM);
         window.addEventListener('load', cleanEmbedDOM);
 
@@ -1232,6 +1503,42 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                     self.onSaveProgress?(self.currentVideoID, intSec)
                 }
 
+            case "qualityInfo":
+                guard self.isPlaybackActive else { return }
+                if let activeRaw = body["active"] as? String,
+                   let parsedActive = VideoQualityOption.fromYouTubeCode(activeRaw) {
+                    self.activePlaybackQuality = parsedActive
+                }
+                if let availArr = body["available"] as? [String] {
+                    var seenQ = Set<VideoQualityOption>()
+                    var mapped: [VideoQualityOption] = []
+                    for code in availArr {
+                        if let q = VideoQualityOption.fromYouTubeCode(code), q != .auto, seenQ.insert(q).inserted {
+                            mapped.append(q)
+                        }
+                    }
+                    self.availableQualities = mapped
+                }
+
+            case "captionInfo":
+                guard self.isPlaybackActive else { return }
+                if let rawList = body["tracks"] as? [[String: Any]] {
+                    var seenCodes = Set<String>()
+                    var parsedTracks: [CaptionTrackOption] = []
+                    for item in rawList {
+                        if let code = item["code"] as? String, !code.isEmpty, seenCodes.insert(code).inserted {
+                            let name = (item["name"] as? String) ?? code
+                            parsedTracks.append(CaptionTrackOption(languageCode: code, displayName: name))
+                        }
+                    }
+                    self.availableCaptionTracks = parsedTracks
+                }
+                if let activeLang = body["activeLang"] as? String, !activeLang.isEmpty {
+                    if self.activeCaptionLanguage.isEmpty {
+                        self.activeCaptionLanguage = activeLang
+                    }
+                }
+
             case "ended":
                 guard self.isPlaybackActive else { return }
                 self.isPlaying = false
@@ -1340,13 +1647,15 @@ private struct NativePlayerScrubberBar: View {
     let isLandscape: Bool
     let isMuted: Bool
     let captionsEnabled: Bool
+    let qualityBadgeText: String
     let hPad: CGFloat
     let bottomPad: CGFloat
     @Binding var isScrubbing: Bool
     let onBeginScrub: () -> Void
     let onEndScrub: (Double) -> Void
     let onToggleMute: () -> Void
-    let onToggleCaptions: () -> Void
+    let onOpenCaptions: () -> Void
+    let onOpenQuality: () -> Void
     let onToggleOrientation: () -> Void
 
     @State private var scrubPreviewTime: Double = 0
@@ -1396,45 +1705,67 @@ private struct NativePlayerScrubberBar: View {
             }
             .frame(height: 22)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 7) {
                 Text("\(Self.formatTime(displayCurrent)) / \(Self.formatTime(timeline.duration))")
                     .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.95))
 
                 Spacer()
 
+                // Quality / Resolution Pill Button
+                Button(action: onOpenQuality) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(qualityBadgeText)
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(Color.black.opacity(0.42))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    .clipShape(Capsule())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+
+                // Captions / Subtitles Button (Opens Captions Panel with On/Off, Language & Size)
+                Button(action: onOpenCaptions) {
+                    Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.92))
+                        .frame(width: 36, height: 36)
+                        .background(captionsEnabled ? Color.white.opacity(0.18) : Color.black.opacity(0.36))
+                        .overlay(Circle().stroke(captionsEnabled ? accent.opacity(0.75) : Color.white.opacity(0.18), lineWidth: 0.9))
+                        .clipShape(Circle())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+
+                // Mute / Unmute Button
                 Button(action: onToggleMute) {
                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(isMuted ? accent : .white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.black.opacity(0.32))
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.36))
                         .clipShape(Circle())
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
 
-                Button(action: onToggleCaptions) {
-                    Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.92))
-                        .frame(width: 38, height: 38)
-                        .background(Color.black.opacity(0.32))
-                        .clipShape(Circle())
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
+                // Portrait <-> Landscape Fullscreen Button
                 Button(action: onToggleOrientation) {
                     Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.black.opacity(0.42))
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.44))
                         .clipShape(Circle())
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
             }
         }
         .padding(.horizontal, hPad)
@@ -1480,6 +1811,13 @@ struct KidsPlayerOverlay: View {
     // Interactive Swipe-Down to Minimize & Mini-Player Drag State
     @State private var minimizeDragY: CGFloat = 0
     @State private var miniPlayerDrag: CGSize = .zero
+
+    // Video Settings (Resolution + Captions) Panel & Tap Confirmation Feedback
+    @State private var showSettingsPanel = false
+    @State private var activeSettingsTab: PlayerSettingsTab = .quality
+    @State private var openingRelatedId: String? = nil
+    @State private var quickStatusPill: String? = nil
+    @State private var quickStatusTask: Task<Void, Never>? = nil
 
     private var accent: Color { store.festiveTheme.readableAccentColor(for: colorScheme) }
 
@@ -1544,8 +1882,11 @@ struct KidsPlayerOverlay: View {
                     .allowsHitTesting(dragProgress < 0.5)
 
                 if !isLandscape {
-                    portraitBody(topOffset: topBarHeight + portraitPlayerHeight, related: cachedRelatedVideos)
-                        .frame(width: safeW, height: safeH, alignment: .top)
+                    let bodyTop = topBarHeight + portraitPlayerHeight
+                    portraitBody(related: cachedRelatedVideos)
+                        .frame(width: safeW, height: max(1, safeH - bodyTop), alignment: .top)
+                        .clipped()
+                        .offset(y: bodyTop)
                         .opacity(expandedChromeOpacity)
 
                     portraitTopBar
@@ -1621,16 +1962,27 @@ struct KidsPlayerOverlay: View {
                             }
                     )
 
-                    // Smooth Thumbnail Cover While Starting (~0.2-0.5s with Pre-Warmed Engine)
+                    // 100% Opaque Thumbnail Cover While Starting (Zero Ghosting / Zero Double-Exposure Bleed-Through!)
                     if engine.isStartingPlayback {
                         ZStack {
+                            Color.black
                             SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 1080)
-                                .opacity(0.50)
-                            Color.black.opacity(0.30)
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .tint(.white)
-                                .scaleEffect(1.2)
+                                .id(video.id)
+                                .opacity(0.92)
+                            Color.black.opacity(0.28)
+                            VStack(spacing: 8) {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .tint(.white)
+                                    .scaleEffect(1.15)
+                                Text(store.language == .vi ? "Đang phát..." : "Starting...")
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.92))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Capsule())
                         }
                         .clipped()
                         .allowsHitTesting(false)
@@ -1666,6 +2018,24 @@ struct KidsPlayerOverlay: View {
                         }
                         .allowsHitTesting(false)
                         .transition(.scale.combined(with: .opacity))
+                    }
+
+                    // Brief Confirmation Pill When Changing Resolution or Captions
+                    if let pill = quickStatusPill {
+                        VStack {
+                            Text(pill)
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(Color.black.opacity(0.76))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                                .clipShape(Capsule())
+                                .padding(.top, 12)
+                            Spacer()
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
                     // Friendly Playback Error Recovery Overlay
@@ -1713,7 +2083,7 @@ struct KidsPlayerOverlay: View {
                     }
 
                     // Symmetrical Native SwiftUI Video Controls HUD
-                    if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer && minimizeDragY < 8 {
+                    if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer && !showSettingsPanel && minimizeDragY < 8 {
                         nativePlayerControlsHUD(
                             isLandscape: isLandscape,
                             hasNext: !cachedRelatedVideos.isEmpty,
@@ -1745,10 +2115,18 @@ struct KidsPlayerOverlay: View {
             if !isMinimized && isLandscape {
                 landscapeFullscreenOverlay(
                     related: cachedRelatedVideos,
-                    showTopBar: hudVisible || showUpNextDrawer
+                    showTopBar: (hudVisible || showUpNextDrawer) && !showSettingsPanel
                 )
                 .frame(width: safeW, height: safeH)
                 .zIndex(5)
+            }
+
+            // 4. Native Video Quality & Captions Settings Overlay (Works Smoothly in Both Portrait & Landscape!)
+            if !isMinimized && showSettingsPanel {
+                playerSettingsOverlay(isLandscape: isLandscape, safeW: safeW, safeH: safeH)
+                    .frame(width: safeW, height: safeH)
+                    .zIndex(8)
+                    .transition(.opacity)
             }
         }
         .frame(width: safeW, height: safeH, alignment: .topLeading)
@@ -1771,6 +2149,7 @@ struct KidsPlayerOverlay: View {
         .onDisappear {
             controlsAutoHideTask?.cancel()
             skipFeedbackTask?.cancel()
+            quickStatusTask?.cancel()
         }
     }
 
@@ -1919,7 +2298,7 @@ struct KidsPlayerOverlay: View {
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
 
                 Button {
                     triggerSkip(seconds: -10, isRight: false)
@@ -1932,7 +2311,7 @@ struct KidsPlayerOverlay: View {
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
 
                 Button {
                     HapticFeedback.impactLight()
@@ -1953,7 +2332,7 @@ struct KidsPlayerOverlay: View {
                         .overlay(Circle().stroke(Color.white.opacity(0.38), lineWidth: 1.2))
                         .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
 
                 Button {
                     triggerSkip(seconds: 10, isRight: true)
@@ -1966,7 +2345,7 @@ struct KidsPlayerOverlay: View {
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
 
                 if hasNext {
                     Button {
@@ -1980,7 +2359,7 @@ struct KidsPlayerOverlay: View {
                             .background(Color.black.opacity(0.45))
                             .clipShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileControlButtonStyle())
                 } else {
                     Color.clear.frame(width: sideBtnSize, height: sideBtnSize)
                 }
@@ -1995,6 +2374,9 @@ struct KidsPlayerOverlay: View {
                     isLandscape: isLandscape,
                     isMuted: engine.isMuted,
                     captionsEnabled: engine.captionsEnabled,
+                    qualityBadgeText: engine.selectedQuality == .auto
+                        ? (engine.activePlaybackQuality == .auto ? "Auto" : engine.activePlaybackQuality.shortBadge)
+                        : engine.selectedQuality.shortBadge,
                     hPad: hPad,
                     bottomPad: bottomPad,
                     isScrubbing: $isScrubbing,
@@ -2010,10 +2392,11 @@ struct KidsPlayerOverlay: View {
                         engine.toggleMute()
                         scheduleAutoHideControls()
                     },
-                    onToggleCaptions: {
-                        HapticFeedback.selectionChanged()
-                        engine.toggleCaptions()
-                        scheduleAutoHideControls()
+                    onOpenCaptions: {
+                        openSettingsPanel(tab: .captions)
+                    },
+                    onOpenQuality: {
+                        openSettingsPanel(tab: .quality)
                     },
                     onToggleOrientation: {
                         HapticFeedback.selectionChanged()
@@ -2113,82 +2496,474 @@ struct KidsPlayerOverlay: View {
         .buttonStyle(.plain)
     }
 
-    private func portraitBody(topOffset: CGFloat, related: [ManagedVideo]) -> some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(video.title)
-                        .font(.system(.headline, design: .rounded).weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-
-                    HStack(spacing: 8) {
-                        Text(video.channelName)
-                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                        Image(systemName: video.primaryCategory.iconName)
-                            .font(.system(size: 11, weight: .bold))
+    private func portraitBody(related: [ManagedVideo]) -> some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(video.title)
+                            .font(.system(.headline, design: .rounded).weight(.bold))
                             .foregroundStyle(.white)
-                            .padding(5)
-                            .background(video.primaryCategory.accentColor.opacity(0.45))
-                            .clipShape(Circle())
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
+                            .lineLimit(2)
 
-                if !related.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "rectangle.stack.fill")
-                            .font(.caption)
-                            .foregroundStyle(accent)
-                        Text(store.language == .vi ? "Video liên quan" : "Related Videos")
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
-                    .padding(.horizontal, 16)
+                        HStack(spacing: 8) {
+                            Text(video.channelName)
+                                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                            Image(systemName: video.primaryCategory.iconName)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(5)
+                                .background(video.primaryCategory.accentColor.opacity(0.45))
+                                .clipShape(Circle())
 
-                    LazyVStack(spacing: 12) {
-                        ForEach(related) { nextVid in
+                            Spacer(minLength: 4)
+
+                            // Quick Resolution & Captions Action Pills right under video title
                             Button {
-                                store.playVideo(nextVid)
+                                openSettingsPanel(tab: .quality)
                             } label: {
-                                HStack(spacing: 12) {
-                                    Color(uiColor: .secondarySystemFill)
-                                        .frame(width: 144, height: 81)
-                                        .overlay(SafeThumbnailView(urls: nextVid.thumbnailCandidateURLs, maxPixelSize: 640))
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(nextVid.title)
-                                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-
-                                        HStack(spacing: 5) {
-                                            Text(nextVid.channelName)
-                                                .font(.system(.caption, design: .rounded))
-                                                .foregroundStyle(.white.opacity(0.65))
-                                                .lineLimit(1)
-                                            Image(systemName: nextVid.primaryCategory.iconName)
-                                                .font(.system(size: 9))
-                                                .foregroundStyle(nextVid.primaryCategory.accentColor)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(engine.selectedQuality == .auto
+                                         ? (engine.activePlaybackQuality == .auto ? "Auto" : engine.activePlaybackQuality.shortBadge)
+                                         : engine.selectedQuality.shortBadge)
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
                                 }
-                                .padding(.horizontal, 16)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.13))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+
+                            Button {
+                                openSettingsPanel(tab: .captions)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(store.language == .vi ? "Chú thích" : "CC")
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(engine.captionsEnabled ? accent.opacity(0.28) : Color.white.opacity(0.13))
+                                .overlay(Capsule().stroke(engine.captionsEnabled ? accent : Color.clear, lineWidth: 1))
+                                .foregroundStyle(engine.captionsEnabled ? .white : .white.opacity(0.92))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(TactileControlButtonStyle())
                         }
                     }
-                    .padding(.bottom, 28)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .id("portraitPlayerTop")
+
+                    if !related.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.stack.fill")
+                                .font(.caption)
+                                .foregroundStyle(accent)
+                            Text(store.language == .vi ? "Video liên quan" : "Related Videos")
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                        .padding(.horizontal, 16)
+
+                        LazyVStack(spacing: 10) {
+                            ForEach(related) { nextVid in
+                                let isOpening = (openingRelatedId == nextVid.id)
+                                Button {
+                                    openingRelatedId = nextVid.id
+                                    store.playVideo(nextVid)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Color(uiColor: .secondarySystemFill)
+                                            .frame(width: 144, height: 81)
+                                            .overlay(SafeThumbnailView(urls: nextVid.thumbnailCandidateURLs, maxPixelSize: 640))
+                                            .clipped()
+                                            .overlay(
+                                                Group {
+                                                    if isOpening {
+                                                        ZStack {
+                                                            Color.black.opacity(0.45)
+                                                            ProgressView()
+                                                                .progressViewStyle(.circular)
+                                                                .tint(.white)
+                                                                .scaleEffect(0.85)
+                                                        }
+                                                    } else if !nextVid.durationText.isEmpty {
+                                                        Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
+                                                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.76))
+                                                            .foregroundStyle(.white)
+                                                            .clipShape(Capsule())
+                                                            .padding(5)
+                                                    }
+                                                },
+                                                alignment: isOpening ? .center : .bottomTrailing
+                                            )
+                                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(nextVid.title)
+                                                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                                .foregroundStyle(isOpening ? accent : .white)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+
+                                            HStack(spacing: 5) {
+                                                Text(isOpening ? (store.language == .vi ? "Đang mở video..." : "Opening...") : nextVid.channelName)
+                                                    .font(.system(.caption, design: .rounded).weight(isOpening ? .bold : .regular))
+                                                    .foregroundStyle(isOpening ? accent : .white.opacity(0.68))
+                                                    .lineLimit(1)
+                                                if !isOpening {
+                                                    Image(systemName: nextVid.primaryCategory.iconName)
+                                                        .font(.system(size: 9))
+                                                        .foregroundStyle(nextVid.primaryCategory.accentColor)
+                                                }
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(isOpening ? accent.opacity(0.18) : Color.white.opacity(0.04))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(isOpening ? accent.opacity(0.75) : Color.clear, lineWidth: 1.2)
+                                    )
+                                    .padding(.horizontal, 10)
+                                }
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 14))
+                            }
+                        }
+                        .padding(.bottom, 28)
+                    }
+                }
+            }
+            .onChange(of: video.id) { _ in
+                openingRelatedId = nil
+                withAnimation(.easeOut(duration: 0.22)) {
+                    scrollProxy.scrollTo("portraitPlayerTop", anchor: .top)
                 }
             }
         }
-        .padding(.top, topOffset)
+    }
+
+    // MARK: - Native Video Quality & Captions Settings Overlay (Portrait & Landscape Safe)
+
+    private func playerSettingsOverlay(isLandscape: Bool, safeW: CGFloat, safeH: CGFloat) -> some View {
+        ZStack(alignment: isLandscape ? .trailing : .bottom) {
+            Color.black.opacity(0.54)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    closeSettingsPanel()
+                }
+
+            VStack(alignment: .leading, spacing: 14) {
+                // Header + Segmented Tab Bar
+                HStack(spacing: 10) {
+                    Text(store.language == .vi ? "Cài đặt video" : "Video Settings")
+                        .font(.system(.headline, design: .rounded).weight(.heavy))
+                        .foregroundStyle(.white)
+
+                    Spacer()
+
+                    Button {
+                        closeSettingsPanel()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .black))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 30, height: 30)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                }
+
+                // 2-Tab Selector: Độ phân giải | Chú thích
+                HStack(spacing: 8) {
+                    settingsTabPill(
+                        tab: .quality,
+                        icon: "slider.horizontal.3",
+                        label: store.language == .vi ? "Độ phân giải" : "Quality"
+                    )
+                    settingsTabPill(
+                        tab: .captions,
+                        icon: "captions.bubble.fill",
+                        label: store.language == .vi ? "Chú thích" : "Captions"
+                    )
+                }
+
+                ScrollView(showsIndicators: false) {
+                    if activeSettingsTab == .quality {
+                        qualitySettingsContent
+                    } else {
+                        captionsSettingsContent
+                    }
+                }
+            }
+            .padding(16)
+            .frame(
+                width: isLandscape ? min(360, safeW * 0.56) : min(safeW - 20, 460),
+                height: isLandscape ? max(220, safeH - 24) : min(safeH * 0.58, 420)
+            )
+            .background(
+                ZStack {
+                    Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.96)
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.08), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 1.0)
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+            .padding(isLandscape ? 12 : 10)
+        }
+    }
+
+    private func settingsTabPill(tab: PlayerSettingsTab, icon: String, label: String) -> some View {
+        let active = activeSettingsTab == tab
+        return Button {
+            HapticFeedback.selectionChanged()
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                activeSettingsTab = tab
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .bold))
+                Text(label)
+                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(active ? accent : Color.white.opacity(0.10))
+            .foregroundStyle(.white)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(TactileControlButtonStyle())
+    }
+
+    private var qualitySettingsContent: some View {
+        let optionsToShow: [VideoQualityOption] = {
+            if engine.availableQualities.isEmpty {
+                return VideoQualityOption.allCases
+            }
+            return [.auto] + engine.availableQualities
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles.tv")
+                    .font(.caption)
+                    .foregroundStyle(accent)
+                Text(
+                    store.language == .vi
+                        ? "Đang phát: \(engine.activePlaybackQuality == .auto ? "Tự động" : engine.activePlaybackQuality.shortBadge)"
+                        : "Currently playing: \(engine.activePlaybackQuality.shortBadge)"
+                )
+                .font(.system(.caption, design: .rounded).weight(.semibold))
+                .foregroundStyle(.white.opacity(0.76))
+            }
+            .padding(.bottom, 2)
+
+            ForEach(optionsToShow) { option in
+                let isSelected = engine.selectedQuality == option
+                Button {
+                    HapticFeedback.selectionChanged()
+                    engine.setQuality(option)
+                    showQuickStatus(
+                        store.language == .vi
+                            ? "Độ phân giải: \(option.shortBadge)"
+                            : "Quality: \(option.shortBadge)"
+                    )
+                    closeSettingsPanel()
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(option.title(lang: store.language))
+                            .font(.system(.subheadline, design: .rounded).weight(isSelected ? .bold : .semibold))
+                            .foregroundStyle(.white)
+
+                        if option == .hd1080 || option == .hd720 {
+                            Text("HD")
+                                .font(.system(size: 9, weight: .black, design: .rounded))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(accent.opacity(0.28))
+                                .foregroundStyle(accent)
+                                .clipShape(Capsule())
+                        }
+
+                        Spacer()
+
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(isSelected ? accent : .white.opacity(0.35))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(isSelected ? accent.opacity(0.18) : Color.white.opacity(0.07))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .stroke(isSelected ? accent.opacity(0.75) : Color.clear, lineWidth: 1.1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 13))
+            }
+        }
+    }
+
+    private var captionsSettingsContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // 1. On / Off Toggle Card
+            HStack(spacing: 10) {
+                Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(engine.captionsEnabled ? accent : .white.opacity(0.7))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.language == .vi ? "Hiển thị chú thích / phụ đề" : "Show Captions / Subtitles")
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        .foregroundStyle(.white)
+                    Text(
+                        engine.captionsEnabled
+                            ? (store.language == .vi ? "Đang bật trên video" : "Enabled on video")
+                            : (store.language == .vi ? "Đang tắt" : "Turned off")
+                    )
+                    .font(.system(.caption2, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.68))
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { engine.captionsEnabled },
+                    set: { val in
+                        HapticFeedback.selectionChanged()
+                        engine.setCaptionsEnabled(val)
+                        showQuickStatus(
+                            store.language == .vi
+                                ? (val ? "Chú thích: Đã bật" : "Chú thích: Đã tắt")
+                                : (val ? "Captions: On" : "Captions: Off")
+                        )
+                    }
+                ))
+                .labelsHidden()
+                .tint(accent)
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            // 2. Caption Size Selector (Small / Medium / Large)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(store.language == .vi ? "Cỡ chữ chú thích" : "Caption Font Size")
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white.opacity(0.75))
+
+                HStack(spacing: 8) {
+                    ForEach(CaptionSizeOption.allCases) { sz in
+                        let selected = engine.captionSize == sz
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            engine.setCaptionSize(sz)
+                            showQuickStatus(
+                                store.language == .vi
+                                    ? "Cỡ chữ chú thích: \(sz.title(lang: .vi))"
+                                    : "Caption Size: \(sz.title(lang: .en))"
+                            )
+                        } label: {
+                            Text(sz.title(lang: store.language))
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(selected ? accent : Color.white.opacity(0.10))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
+                    }
+                }
+            }
+
+            // 3. Subtitle Language Track List
+            VStack(alignment: .leading, spacing: 7) {
+                Text(store.language == .vi ? "Ngôn ngữ phụ đề" : "Subtitle Language")
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white.opacity(0.75))
+
+                if engine.availableCaptionTracks.isEmpty {
+                    let quickLangs: [CaptionTrackOption] = [
+                        CaptionTrackOption(languageCode: "vi", displayName: "Tiếng Việt"),
+                        CaptionTrackOption(languageCode: "en", displayName: "English")
+                    ]
+                    ForEach(quickLangs) { tr in
+                        captionTrackRow(tr)
+                    }
+                    Text(
+                        store.language == .vi
+                            ? "Video sẽ tự áp dụng ngôn ngữ này nếu kênh có hỗ trợ phụ đề."
+                            : "Applied automatically whenever the video provides subtitles."
+                    )
+                    .font(.system(size: 11, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.58))
+                    .padding(.top, 2)
+                } else {
+                    ForEach(engine.availableCaptionTracks) { tr in
+                        captionTrackRow(tr)
+                    }
+                }
+            }
+        }
+    }
+
+    private func captionTrackRow(_ track: CaptionTrackOption) -> some View {
+        let isSelected = engine.captionsEnabled && engine.activeCaptionLanguage == track.languageCode
+        return Button {
+            HapticFeedback.selectionChanged()
+            engine.selectCaptionTrack(track.languageCode)
+            showQuickStatus(
+                store.language == .vi
+                    ? "Chú thích: \(track.displayName)"
+                    : "Captions: \(track.displayName)"
+            )
+            closeSettingsPanel()
+        } label: {
+            HStack(spacing: 10) {
+                Text(track.displayName)
+                    .font(.system(.subheadline, design: .rounded).weight(isSelected ? .bold : .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isSelected ? accent : .white.opacity(0.35))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(isSelected ? accent.opacity(0.18) : Color.white.opacity(0.07))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(isSelected ? accent.opacity(0.75) : Color.clear, lineWidth: 1.1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 12))
     }
 
     // MARK: - Landscape Fullscreen Floating Chrome & Swipe-Up / Swipe-Down Approved Drawer
@@ -2361,7 +3136,7 @@ struct KidsPlayerOverlay: View {
                                             .frame(width: 172, alignment: .leading)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 12))
                             }
                         }
                         .padding(.horizontal, 18)
@@ -2430,6 +3205,7 @@ struct KidsPlayerOverlay: View {
         controlsAutoHideTask?.cancel()
         showControls = false
         showUpNextDrawer = false
+        showSettingsPanel = false
         if AppOrientationDelegate.orientationLock != .allButUpsideDown {
             requestOrientation(landscape: false)
         }
@@ -2466,10 +3242,48 @@ struct KidsPlayerOverlay: View {
     }
 
     private func toggleControlsHUD() {
+        HapticFeedback.selectionChanged()
         if showControls {
             hideControlsHUD()
         } else {
             revealControlsHUD()
+        }
+    }
+
+    private func openSettingsPanel(tab: PlayerSettingsTab) {
+        HapticFeedback.selectionChanged()
+        controlsAutoHideTask?.cancel()
+        engine.refreshPlayerMetadata()
+        activeSettingsTab = tab
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            showUpNextDrawer = false
+            showSettingsPanel = true
+        }
+    }
+
+    private func closeSettingsPanel() {
+        guard showSettingsPanel else { return }
+        withAnimation(.easeOut(duration: 0.20)) {
+            showSettingsPanel = false
+        }
+        if showControls {
+            scheduleAutoHideControls()
+        }
+    }
+
+    private func showQuickStatus(_ text: String) {
+        quickStatusTask?.cancel()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+            quickStatusPill = text
+        }
+        quickStatusTask = Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.20)) {
+                    quickStatusPill = nil
+                }
+            }
         }
     }
 

@@ -23,6 +23,34 @@ enum HapticFeedback {
     }
 }
 
+// MARK: - Responsive Tactile Press Styles (Instant Visual Feedback on Every Video & Control Tap)
+
+struct TactileVideoButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 14
+    var pressScale: CGFloat = 0.965
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressScale : 1.0)
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.0))
+                    .allowsHitTesting(false)
+            )
+            .brightness(configuration.isPressed ? -0.04 : 0.0)
+            .animation(.spring(response: 0.18, dampingFraction: 0.78), value: configuration.isPressed)
+    }
+}
+
+struct TactileControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .animation(.spring(response: 0.16, dampingFraction: 0.75), value: configuration.isPressed)
+    }
+}
+
 // MARK: - Hardened Keychain PIN Storage (Stretched HMAC-SHA256 + Persistent Lockout)
 
 enum PINVerifyResult: Equatable {
@@ -495,7 +523,12 @@ struct SafeThumbnailView: View {
                 image = cached
                 return
             }
-            image = await DownsampledImageCache.shared.loadBestImage(from: urls, maxPixelSize: maxPixelSize)
+            // Clear stale previous thumbnail immediately so switching videos NEVER shows a mismatched frame
+            image = nil
+            let loaded = await DownsampledImageCache.shared.loadBestImage(from: urls, maxPixelSize: maxPixelSize)
+            if !Task.isCancelled {
+                image = loaded
+            }
         }
     }
 }

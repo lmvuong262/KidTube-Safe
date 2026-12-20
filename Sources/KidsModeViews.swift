@@ -889,7 +889,7 @@ struct KidsTubeRootView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors(for: colorScheme), startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3))
                                     .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 14))
                             }
                         }
                         .padding(.horizontal, 14)
@@ -1190,7 +1190,7 @@ struct KidsTubeRootView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors(for: colorScheme), startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileVideoButtonStyle(cornerRadius: 16))
                             }
                         }
                     }
@@ -1553,7 +1553,7 @@ private struct KidsVideoCard: View {
             .overlay(FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19, showCornerCharacters: showFrameCharacters))
             .shadow(color: theme.accentColor.opacity(theme == .classic ? 0.06 : 0.16), radius: 10, y: 4)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 19))
     }
 }
 

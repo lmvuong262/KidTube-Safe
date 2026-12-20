@@ -2582,11 +2582,11 @@ private struct ParentThemesAndSettingsView: View {
     private var accent: Color { store.festiveTheme.accentColor }
 
     private var appMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.7.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.8.0"
     }
 
     private var appBuildVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "26"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "27"
     }
 
     private var fullVersionLabel: String {

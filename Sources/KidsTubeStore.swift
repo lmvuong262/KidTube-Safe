@@ -842,6 +842,9 @@ final class KidsTubeStore: ObservableObject {
             return
         }
 
+        // Immediate tactile confirmation on every video tap
+        HapticFeedback.impactLight()
+
         // Activate playback audio session synchronously on user tap before WKWebView starts
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)

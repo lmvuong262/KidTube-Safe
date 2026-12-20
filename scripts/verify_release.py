@@ -196,7 +196,8 @@ def parse_css_rules(css_text: str):
 
 def build_realistic_youtube_embed_dom():
     """Constructs a faithful mock DOM of YouTube's iOS /embed/ HTML5 player."""
-    body = MockNode("body")
+    html_el = MockNode("html", {"data-bapbo-cc": "on"})
+    body = MockNode("body", parent=html_el)
     player_wrap = MockNode("div", {"id": "player"}, parent=body)
     movie_player = MockNode(
         "div",
@@ -749,6 +750,37 @@ def main():
     overlay_block = player_src[player_src.index("struct KidsPlayerOverlay:"):]
     eng_errs = [m.group(1) for m in re.finditer(r"\bengine\.(\w+)", overlay_block) if m.group(1) not in eng_funcs and m.group(1) not in eng_props]
     check(not eng_errs, "All engine.<member> calls in KidsPlayerOverlay verified", f"Unknown engine members: {eng_errs}")
+
+    # v3.8.0 Regression Gates (Zero-Ghosting Opaque Cover, Tactile Press Feedback, Quality & Captions Panel, Portrait Clip Fix)
+    check(
+        "Color.black\n                            SafeThumbnailView(" in player_src
+        and ".opacity(0.50)" not in player_src
+        and "image = nil" in contents["SecurityAndCache.swift"],
+        "Zero-ghosting 100% opaque loading cover + stale thumbnail reset verified",
+        "Translucent ghosting cover or missing stale thumbnail reset detected",
+    )
+    check(
+        "struct TactileVideoButtonStyle: ButtonStyle" in contents["SecurityAndCache.swift"]
+        and "TactileVideoButtonStyle(" in kids_src
+        and "TactileVideoButtonStyle(" in player_src
+        and "TactileControlButtonStyle()" in player_src,
+        "TactileVideoButtonStyle & TactileControlButtonStyle wired for instant visible tap feedback",
+        "Missing TactileVideoButtonStyle / TactileControlButtonStyle press feedback",
+    )
+    check(
+        "enum VideoQualityOption:" in player_src
+        and "window.bapBoSetQuality = function" in player_src
+        and "enum CaptionSizeOption:" in player_src
+        and "data-bapbo-cc" in player_src
+        and "playerSettingsOverlay(" in player_src,
+        "Video Resolution (Auto/1080p/720p/480p/360p/240p) & Captions (On/Off, Language, Font Size) verified",
+        "Missing video quality or captions controls",
+    )
+    check(
+        "ScrollViewReader" in player_src and 'scrollProxy.scrollTo("portraitPlayerTop"' in player_src and ".clipped()" in player_src,
+        "Portrait player related-list ScrollViewReader auto-scroll & top clipping fix verified",
+        "Missing portraitBody ScrollViewReader or clipping fix",
+    )
 
     # Summary
     print("\n================================================================")
