@@ -1131,7 +1131,7 @@ struct KidsTubeRootView: View {
                                         .padding(.horizontal, 13)
                                         .padding(.vertical, 7)
                                         .background(subscribed ? Color(uiColor: .secondarySystemFill) : activeAccent)
-                                        .foregroundStyle(subscribed ? .primary : .white)
+                                        .foregroundStyle(subscribed ? Color.primary : Color.white)
                                         .clipShape(Capsule())
                                     }
                                     .buttonStyle(TactileControlButtonStyle())
@@ -1317,7 +1317,7 @@ struct KidsTubeRootView: View {
                                             .padding(.horizontal, 13)
                                             .padding(.vertical, 7)
                                             .background(subscribed ? Color(uiColor: .secondarySystemFill) : activeAccent)
-                                            .foregroundStyle(subscribed ? .primary : .white)
+                                            .foregroundStyle(subscribed ? Color.primary : Color.white)
                                             .clipShape(Capsule())
                                         }
                                         .buttonStyle(TactileControlButtonStyle())

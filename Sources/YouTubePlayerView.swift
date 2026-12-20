@@ -389,7 +389,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             "if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
             completionHandler: nil
         )
-        if let host = warmupHost, let wv = webView, activeViewport == nil {
+        if let host = warmupHost, webView != nil, activeViewport == nil {
             ensureWebViewAttached(to: host)
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -1711,7 +1711,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 // MARK: - WKWebView Delegates on PersistentYouTubePlayerEngine
 
 extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
         let mutedVal = (body["muted"] as? Bool) ?? false
@@ -1858,7 +1858,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
         }
     }
 
-    nonisolated func webView(
+    func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
@@ -1891,7 +1891,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
         decisionHandler((isContainerRoot || isEmbed) ? .allow : .cancel)
     }
 
-    nonisolated func webView(
+    func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,

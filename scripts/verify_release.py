@@ -519,6 +519,18 @@ def main():
     check(not balance_errs, f"All {len(contents)} Swift files bracket/string balanced", f"Balance errors: {balance_errs}")
     check(not api_errs, "Zero unsafe casts or iOS 16+-only APIs detected", f"Forbidden API usage: {api_errs}")
 
+    # Catch SwiftUI generic .foregroundStyle(cond ? .primary/.secondary : .color) type-inference error
+    fg_ternary_issues = []
+    for name, txt in contents.items():
+        for ln_no, line in enumerate(txt.splitlines(), 1):
+            if re.search(r"\.foregroundStyle\([^\n]*\?\s*\.(?:primary|secondary)\b[^\n]*:", line):
+                fg_ternary_issues.append(f"{name}:{ln_no}")
+    check(
+        not fg_ternary_issues,
+        "Zero ambiguous SwiftUI .foregroundStyle(? .primary/.secondary : ...) ternary expressions",
+        f"Ambiguous foregroundStyle ternaries (use Color.primary): {fg_ternary_issues}",
+    )
+
     # Store signature verifier
     store_src = contents["KidsTubeStore.swift"]
     store_decls = {}
