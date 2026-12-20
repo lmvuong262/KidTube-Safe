@@ -19,17 +19,17 @@ DROP POLICY IF EXISTS bapbotv_sync_select ON public.bapbotv_family_sync;
 CREATE POLICY bapbotv_sync_select
     ON public.bapbotv_family_sync
     FOR SELECT TO anon, authenticated
-    USING (true);
+    USING (room_id ~ '^[0-9a-f]{64}$');
 
 DROP POLICY IF EXISTS bapbotv_sync_insert ON public.bapbotv_family_sync;
 CREATE POLICY bapbotv_sync_insert
     ON public.bapbotv_family_sync
     FOR INSERT TO anon, authenticated
-    WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
+    WITH CHECK (room_id ~ '^[0-9a-f]{64}$' AND char_length(updated_by_device_id) <= 128 AND char_length(updated_by_device_name) <= 128 AND char_length(encrypted_payload) < 2097152);
 
 DROP POLICY IF EXISTS bapbotv_sync_update ON public.bapbotv_family_sync;
 CREATE POLICY bapbotv_sync_update
     ON public.bapbotv_family_sync
     FOR UPDATE TO anon, authenticated
-    USING (true)
-    WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
+    USING (room_id ~ '^[0-9a-f]{64}$')
+    WITH CHECK (room_id ~ '^[0-9a-f]{64}$' AND char_length(updated_by_device_id) <= 128 AND char_length(updated_by_device_name) <= 128 AND char_length(encrypted_payload) < 2097152);

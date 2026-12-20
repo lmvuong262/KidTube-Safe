@@ -8,7 +8,7 @@ import MultipeerConnectivity
 
 struct FamilySyncConfiguration: Codable, Equatable, Sendable {
     var autoSyncEnabled: Bool
-    var familySyncKey: String       // Shared family code (e.g., "BAPBO-HOME")
+    var familySyncKey: String       // Shared family code (e.g., "BB-9F4K-2M8X")
     var deviceLabel: String         // Friendly device name (e.g., "iPhone Bố", "iPad Bắp Bơ")
     var cloudSyncEnabled: Bool
     var supabaseURL: String
@@ -31,12 +31,31 @@ struct FamilySyncConfiguration: Codable, Equatable, Sendable {
         return cloudSyncEnabled && u.hasPrefix("https://") && k.count >= 20 && normalizedKey.count >= 4
     }
 
+    static func generateStrongFamilyKey() -> String {
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        var bytes = [UInt8](repeating: 0, count: 8)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        var chars: [Character] = []
+        chars.reserveCapacity(8)
+        if status == errSecSuccess {
+            for b in bytes {
+                chars.append(alphabet[Int(b) % alphabet.count])
+            }
+        } else {
+            for _ in 0..<8 {
+                chars.append(alphabet.randomElement() ?? "X")
+            }
+        }
+        return "BB-\(String(chars.prefix(4)))-\(String(chars.suffix(4)))"
+    }
+
     @MainActor
     static func defaultConfig() -> FamilySyncConfiguration {
         let model = UIDevice.current.userInterfaceIdiom == .pad ? "iPad Bắp Bơ" : "iPhone Phụ huynh"
+        let generatedKey = generateStrongFamilyKey()
         return FamilySyncConfiguration(
             autoSyncEnabled: true,
-            familySyncKey: "BAPBO-HOME",
+            familySyncKey: generatedKey,
             deviceLabel: model,
             cloudSyncEnabled: false,
             supabaseURL: "",
@@ -67,7 +86,7 @@ struct FamilySyncConfiguration: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.autoSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoSyncEnabled) ?? true
-        self.familySyncKey = try c.decodeIfPresent(String.self, forKey: .familySyncKey) ?? "BAPBO-HOME"
+        self.familySyncKey = try c.decodeIfPresent(String.self, forKey: .familySyncKey) ?? FamilySyncConfiguration.generateStrongFamilyKey()
         self.deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel) ?? "Thiết bị Bắp Bơ"
         self.cloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled) ?? false
         self.supabaseURL = try c.decodeIfPresent(String.self, forKey: .supabaseURL) ?? ""
@@ -157,33 +176,61 @@ private struct MeshWireMessage: Codable {
 // MARK: - End-to-End AES-256-GCM Sync Crypto
 
 enum FamilySyncCrypto {
+    private static let kdfIterations = 10_000
+    private static let v2Prefix = "v2:"
+
     static func roomID(for familyKey: String) -> String {
         let normalized = familyKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let digest = SHA256.hash(data: Data("bapbotv.room.v1:\(normalized)".utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func symmetricKey(for familyKey: String) -> SymmetricKey {
+    /// Legacy v1 single-hash symmetric key (backward-compatible decryption during rolling upgrades)
+    private static func legacySymmetricKeyV1(for familyKey: String) -> SymmetricKey {
         let normalized = familyKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let digest = SHA256.hash(data: Data("bapbotv.aes256.v1:\(normalized)".utf8))
         return SymmetricKey(data: Data(digest))
     }
 
+    /// Hardened v2 stretched HMAC-SHA256 KDF (10,000 rounds) to resist offline brute-force
+    private static func stretchedSymmetricKeyV2(for familyKey: String) -> SymmetricKey {
+        let normalized = familyKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let saltKey = SymmetricKey(data: Data("bapbotv.kdf.v2:\(normalized)".utf8))
+        var state = Data("bapbotv.aes256.v2:\(normalized)".utf8)
+        for _ in 0..<kdfIterations {
+            let mac = HMAC<SHA256>.authenticationCode(for: state, using: saltKey)
+            state = Data(mac)
+        }
+        return SymmetricKey(data: state)
+    }
+
     static func encrypt(_ payload: FamilyBackupPayload, familyKey: String) -> String? {
         guard let plainData = try? JSONEncoder().encode(payload) else { return nil }
-        let key = symmetricKey(for: familyKey)
+        let key = stretchedSymmetricKeyV2(for: familyKey)
         guard let sealed = try? AES.GCM.seal(plainData, using: key),
               let combined = sealed.combined else {
             return nil
         }
-        return combined.base64EncodedString()
+        return v2Prefix + combined.base64EncodedString()
     }
 
-    static func decrypt(_ base64: String, familyKey: String) -> FamilyBackupPayload? {
-        guard let combined = Data(base64Encoded: base64) else { return nil }
-        let key = symmetricKey(for: familyKey)
+    static func decrypt(_ encoded: String, familyKey: String) -> FamilyBackupPayload? {
+        if encoded.hasPrefix(v2Prefix) {
+            let b64 = String(encoded.dropFirst(v2Prefix.count))
+            guard let combined = Data(base64Encoded: b64) else { return nil }
+            let keyV2 = stretchedSymmetricKeyV2(for: familyKey)
+            guard let box = try? AES.GCM.SealedBox(combined: combined),
+                  let plainData = try? AES.GCM.open(box, using: keyV2),
+                  let decoded = try? JSONDecoder().decode(FamilyBackupPayload.self, from: plainData) else {
+                return nil
+            }
+            return decoded
+        }
+
+        guard let combined = Data(base64Encoded: encoded) else { return nil }
+        let keyV1 = legacySymmetricKeyV1(for: familyKey)
         guard let box = try? AES.GCM.SealedBox(combined: combined),
-              let plainData = try? AES.GCM.open(box, using: key),
+              let plainData = try? AES.GCM.open(box, using: keyV1),
               let decoded = try? JSONDecoder().decode(FamilyBackupPayload.self, from: plainData) else {
             return nil
         }
@@ -224,7 +271,9 @@ enum FamilySyncConfigStore {
         guard let raw = read(account: configAccount),
               let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(FamilySyncConfiguration.self, from: data) else {
-            return .defaultConfig()
+            let fresh = FamilySyncConfiguration.defaultConfig()
+            saveConfig(fresh)
+            return fresh
         }
         return decoded
     }
@@ -591,6 +640,7 @@ final class FamilySyncCoordinator: ObservableObject {
     private var cloudPollTask: Task<Void, Never>?
     private var pushDebounceTask: Task<Void, Never>?
     private var isAppActive: Bool = true
+    private var isCloudSyncInFlight: Bool = false
     private var lastAppliedCloudFingerprint: String = ""
 
     var localDeviceName: String {
@@ -613,9 +663,9 @@ final class FamilySyncCoordinator: ObservableObject {
     DROP POLICY IF EXISTS bapbotv_sync_select ON public.bapbotv_family_sync;
     CREATE POLICY bapbotv_sync_select ON public.bapbotv_family_sync FOR SELECT TO anon, authenticated USING (true);
     DROP POLICY IF EXISTS bapbotv_sync_insert ON public.bapbotv_family_sync;
-    CREATE POLICY bapbotv_sync_insert ON public.bapbotv_family_sync FOR INSERT TO anon, authenticated WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
+    CREATE POLICY bapbotv_sync_insert ON public.bapbotv_family_sync FOR INSERT TO anon, authenticated WITH CHECK (room_id ~ '^[0-9a-f]{64}$' AND char_length(updated_by_device_id) <= 128 AND char_length(updated_by_device_name) <= 128 AND char_length(encrypted_payload) < 2097152);
     DROP POLICY IF EXISTS bapbotv_sync_update ON public.bapbotv_family_sync;
-    CREATE POLICY bapbotv_sync_update ON public.bapbotv_family_sync FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (char_length(room_id) = 64 AND char_length(encrypted_payload) < 2097152);
+    CREATE POLICY bapbotv_sync_update ON public.bapbotv_family_sync FOR UPDATE TO anon, authenticated USING (room_id ~ '^[0-9a-f]{64}$') WITH CHECK (room_id ~ '^[0-9a-f]{64}$' AND char_length(updated_by_device_id) <= 128 AND char_length(updated_by_device_name) <= 128 AND char_length(encrypted_payload) < 2097152);
     """
 
     init() {
@@ -951,7 +1001,9 @@ final class FamilySyncCoordinator: ObservableObject {
     }
 
     private func syncWithCloud(pushIfNewer: Bool) async {
-        guard let snap = provideCurrentSnapshot?() else { return }
+        guard !isCloudSyncInFlight, let snap = provideCurrentSnapshot?() else { return }
+        isCloudSyncInFlight = true
+        defer { isCloudSyncInFlight = false }
         do {
             let remote = try await CloudSyncRESTClient.fetchEnvelope(config: config, roomId: currentRoomId)
             if let remote = remote {
@@ -1005,7 +1057,19 @@ final class FamilySyncCoordinator: ObservableObject {
     private func pushCurrentToCloud(reason: String) async {
         guard config.isCloudConfigured, let snap = provideCurrentSnapshot?() else { return }
         let key = config.normalizedKey
-        guard let encrypted = await FamilySyncCrypto.encryptAsync(snap.payload, familyKey: key) else { return }
+        var candidatePayload = snap.payload
+        guard var encrypted = await FamilySyncCrypto.encryptAsync(candidatePayload, familyKey: key) else { return }
+        if encrypted.count >= 1_950_000 {
+            candidatePayload.history = Array(candidatePayload.history.prefix(30))
+            if let trimmed = await FamilySyncCrypto.encryptAsync(candidatePayload, familyKey: key) {
+                encrypted = trimmed
+            }
+        }
+        guard encrypted.count < 2_090_000 else {
+            healthState = .warning(message: "Gói đồng bộ vượt quá giới hạn 2 MB của Cloud")
+            appendLog("Gói đồng bộ quá lớn (>2 MB)", isError: true)
+            return
+        }
         let env = FamilySyncWireEnvelope(
             roomId: currentRoomId,
             revision: snap.combinedRevision,

@@ -472,9 +472,15 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         setCaptionsEnabled(!captionsEnabled)
     }
 
+    private static func sanitizeLangCode(_ raw: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+        let filtered = String(raw.unicodeScalars.filter { allowed.contains($0) })
+        return String(filtered.prefix(12))
+    }
+
     private func pushCaptionPreferencesToJS() {
         let flag = captionsEnabled ? "true" : "false"
-        let safeLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        let safeLang = Self.sanitizeLangCode(activeCaptionLanguage)
         let sizeCode = captionSize.rawValue
         let fontPx = captionSize.cssFontPx
         let bg = captionStyle.cssBackground.replacingOccurrences(of: "'", with: "")
@@ -669,7 +675,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         let autoplayFlag = autoplay ? 1 : 0
         let ccFlag = captionsEnabled ? 1 : 0
         let initialQualityCode = selectedQuality.rawValue
-        let initialCaptionLang = activeCaptionLanguage.replacingOccurrences(of: "'", with: "")
+        let initialCaptionLang = Self.sanitizeLangCode(activeCaptionLanguage)
         let initialCaptionSize = captionSize.rawValue
         let initialCaptionFontPx = captionSize.cssFontPx
         let initialCaptionBg = captionStyle.cssBackground.replacingOccurrences(of: "'", with: "")
@@ -1075,10 +1081,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   }
                   if (typeof player.setOption === 'function') {
                     player.setOption(mod, 'fontSize', captionsPrefSize);
+                    var list = player.getOption(mod, 'tracklist') || [];
+                    var baseTrack = (Array.isArray(list) && list.length > 0) ? list[0] : null;
                     if (captionsPrefLang) {
-                      var list = player.getOption(mod, 'tracklist') || [];
                       var exact = null;
-                      var baseTrack = (Array.isArray(list) && list.length > 0) ? list[0] : null;
                       if (Array.isArray(list)) {
                         for (var i = 0; i < list.length; i++) {
                           if (list[i] && list[i].languageCode === captionsPrefLang) {
@@ -1090,7 +1096,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                       if (exact) {
                         player.setOption(mod, 'track', exact);
                       } else if (baseTrack && baseTrack.languageCode) {
-                        // Auto-translate base subtitle track into requested language!
                         player.setOption(mod, 'track', {
                           languageCode: baseTrack.languageCode,
                           translationLanguage: { languageCode: captionsPrefLang }
@@ -1098,6 +1103,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                       } else {
                         player.setOption(mod, 'track', { languageCode: captionsPrefLang });
                       }
+                    } else if (baseTrack) {
+                      player.setOption(mod, 'track', baseTrack);
                     }
                     player.setOption(mod, 'reload', true);
                   }
@@ -1949,6 +1956,7 @@ private struct NativePlayerScrubberBar: View {
     let onToggleMute: () -> Void
     let onOpenCaptions: () -> Void
     let onOpenQuality: () -> Void
+    let onLockScreen: () -> Void
     let onToggleOrientation: () -> Void
 
     @State private var scrubPreviewTime: Double = 0
@@ -2036,6 +2044,18 @@ private struct NativePlayerScrubberBar: View {
                 }
                 .buttonStyle(TactileControlButtonStyle())
 
+                // Child Touch Lock Button (Prevents Accidental Taps by Toddlers)
+                Button(action: onLockScreen) {
+                    Image(systemName: "lock.open.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 34, height: 34)
+                        .background(Color.black.opacity(0.36))
+                        .clipShape(Circle())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+
                 // Mute / Unmute Button
                 Button(action: onToggleMute) {
                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -2107,6 +2127,9 @@ struct KidsPlayerOverlay: View {
 
     // Video Settings (Resolution + Captions) Panel & Tap Confirmation Feedback
     @State private var showSettingsPanel = false
+    @State private var isScreenLocked = false
+    @State private var showUnlockHint = false
+    @State private var unlockHintTask: Task<Void, Never>? = nil
     @State private var activeSettingsTab: PlayerSettingsTab = .quality
     @State private var openingRelatedId: String? = nil
     @State private var quickStatusPill: String? = nil
@@ -2164,7 +2187,7 @@ struct KidsPlayerOverlay: View {
 
         let activeCornerRadius: CGFloat = isMinimized ? 14 : (isLandscape ? 0 : dragProgress * 14)
         let expandedChromeOpacity: Double = isMinimized ? 0 : Double(max(0, 1.0 - dragProgress * 1.45))
-        let hudVisible = !isMinimized && (showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering))
+        let hudVisible = !isMinimized && !isScreenLocked && (showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering))
 
         ZStack(alignment: .topLeading) {
             // 1. Background & Portrait Details — NOT mounted when minimized so entire screen behind mini-player is 100% interactive!
@@ -2406,11 +2429,53 @@ struct KidsPlayerOverlay: View {
             }
 
             // 4. Native Video Quality & Captions Settings Overlay (Works Smoothly in Both Portrait & Landscape!)
-            if !isMinimized && showSettingsPanel {
+            if !isMinimized && showSettingsPanel && !isScreenLocked {
                 playerSettingsOverlay(isLandscape: isLandscape, safeW: safeW, safeH: safeH)
                     .frame(width: safeW, height: safeH)
                     .zIndex(8)
                     .transition(.opacity)
+            }
+
+            // 5. Child Touch Lock Shield (Blocks All Accidental Taps/Swipes; Long-Press 1.8s to Unlock!)
+            if !isMinimized && isScreenLocked {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            revealUnlockHint()
+                        }
+
+                    if showUnlockHint {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(accent)
+                            Text(store.language == .vi ? "Giữ 2 giây để mở khóa" : "Hold 2s to unlock")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.black.opacity(0.76))
+                        .overlay(Capsule().stroke(accent.opacity(0.8), lineWidth: 1.2))
+                        .clipShape(Capsule())
+                        .padding(.top, isLandscape ? 14 : 10)
+                        .padding(.trailing, 16)
+                        .onLongPressGesture(minimumDuration: 1.8) {
+                            HapticFeedback.impactLight()
+                            unlockHintTask?.cancel()
+                            withAnimation(.easeOut(duration: 0.20)) {
+                                isScreenLocked = false
+                                showUnlockHint = false
+                            }
+                            showQuickStatus(store.language == .vi ? "Đã mở khóa màn hình" : "Screen unlocked")
+                        }
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+                }
+                .frame(width: safeW, height: safeH)
+                .zIndex(9)
             }
         }
         .frame(width: safeW, height: safeH, alignment: .topLeading)
@@ -2434,6 +2499,7 @@ struct KidsPlayerOverlay: View {
             controlsAutoHideTask?.cancel()
             skipFeedbackTask?.cancel()
             quickStatusTask?.cancel()
+            unlockHintTask?.cancel()
         }
     }
 
@@ -2681,6 +2747,17 @@ struct KidsPlayerOverlay: View {
                     },
                     onOpenQuality: {
                         openSettingsPanel(tab: .quality)
+                    },
+                    onLockScreen: {
+                        HapticFeedback.impactLight()
+                        controlsAutoHideTask?.cancel()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            showControls = false
+                            showSettingsPanel = false
+                            showUpNextDrawer = false
+                            isScreenLocked = true
+                        }
+                        revealUnlockHint()
                     },
                     onToggleOrientation: {
                         HapticFeedback.selectionChanged()
@@ -3314,6 +3391,10 @@ struct KidsPlayerOverlay: View {
                         Text("(\(engine.availableCaptionTracks.count) \(store.language == .vi ? "kênh gốc" : "native"))")
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
+                    } else {
+                        Text(store.language == .vi ? "(Video này chưa có phụ đề gốc)" : "(No native subtitles)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.orange.opacity(0.9))
                     }
                 }
 
@@ -3649,6 +3730,22 @@ struct KidsPlayerOverlay: View {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             showUpNextDrawer = false
             showSettingsPanel = true
+        }
+    }
+
+    private func revealUnlockHint() {
+        unlockHintTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            showUnlockHint = true
+        }
+        unlockHintTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    showUnlockHint = false
+                }
+            }
         }
     }
 

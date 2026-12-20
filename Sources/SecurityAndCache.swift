@@ -4,6 +4,7 @@ import Security
 import CryptoKit
 import LocalAuthentication
 import ImageIO
+import PhotosUI
 
 // MARK: - Reusable Haptic Feedback Engine (Zero Per-Gesture Allocations)
 
@@ -557,5 +558,90 @@ struct ChannelAvatarView: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+
+// MARK: - Local Custom Child Profile Photo Storage & iOS 15+ PHPicker
+
+enum ChildPhotoStorage {
+    private static var photosDirectory: URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        let dir = base.appendingPathComponent("BapBoTV/ChildPhotos", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func saveAvatarPhoto(_ image: UIImage, for childId: String) -> String? {
+        let side: CGFloat = 360
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let square = renderer.image { _ in
+            let w = max(1, image.size.width)
+            let h = max(1, image.size.height)
+            let scale = max(side / w, side / h)
+            let drawW = w * scale
+            let drawH = h * scale
+            image.draw(in: CGRect(x: (side - drawW) / 2.0, y: (side - drawH) / 2.0, width: drawW, height: drawH))
+        }
+        guard let data = square.jpegData(compressionQuality: 0.86) else { return nil }
+        let safeId = String(childId.filter { $0.isLetter || $0.isNumber }.prefix(16))
+        let filename = "child_\(safeId)_\(Int(Date().timeIntervalSince1970)).jpg"
+        let url = photosDirectory.appendingPathComponent(filename)
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return "photo:\(filename)"
+        } catch {
+            return nil
+        }
+    }
+
+    static func loadAvatarPhoto(symbol: String) -> UIImage? {
+        guard symbol.hasPrefix("photo:") else { return nil }
+        let filename = String(symbol.dropFirst("photo:".count))
+        guard !filename.isEmpty, !filename.contains("/"), !filename.contains("..") else { return nil }
+        let url = photosDirectory.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+}
+
+struct ChildPhotoPicker: UIViewControllerRepresentable {
+    let onPicked: (UIImage) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: (UIImage) -> Void
+
+        init(onPicked: @escaping (UIImage) -> Void) {
+            self.onPicked = onPicked
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+                if let img = obj as? UIImage {
+                    DispatchQueue.main.async {
+                        self?.onPicked(img)
+                    }
+                }
+            }
+        }
     }
 }

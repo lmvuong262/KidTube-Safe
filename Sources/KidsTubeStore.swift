@@ -384,7 +384,7 @@ final class KidsTubeStore: ObservableObject {
         if let playing = activeVideo {
             let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
             if !stillAllowed {
-                activeVideo = nil
+                stopActivePlayback()
             }
         }
 
@@ -626,10 +626,6 @@ final class KidsTubeStore: ObservableObject {
     var approvedStatusCount: Int { cachedApprovedStatusCount }
     var blockedStatusCount: Int { cachedBlockedStatusCount }
 
-    var totalShortsCount: Int {
-        cachedTotalShortsCount
-    }
-
     func setFestiveTheme(_ theme: FestiveTheme) {
         festiveTheme = theme
         saveToDisk()
@@ -647,7 +643,7 @@ final class KidsTubeStore: ObservableObject {
         allowShorts = enabled
         rebuildDerivedCache()
         if !enabled && activeVideo?.isShortVideo == true {
-            activeVideo = nil
+            stopActivePlayback()
         }
         saveToDisk()
         showToast(
@@ -726,22 +722,6 @@ final class KidsTubeStore: ObservableObject {
             .sorted { $0.minutes > $1.minutes }
     }
 
-    var lastSyncLabel: String {
-        guard let date = lastGlobalSyncAt else {
-            return language == .vi ? "Chưa đồng bộ" : "Not synced yet"
-        }
-        let elapsed = Int(Date().timeIntervalSince(date))
-        if elapsed < 60 {
-            return language == .vi ? "Vừa cập nhật" : "Just updated"
-        } else if elapsed < 3600 {
-            let mins = elapsed / 60
-            return language == .vi ? "\(mins) phút trước" : "\(mins)m ago"
-        } else {
-            let hrs = elapsed / 3600
-            return language == .vi ? "\(hrs) giờ trước" : "\(hrs)h ago"
-        }
-    }
-
     func channel(for id: String) -> ManagedChannel? {
         cachedChannelsById[id] ?? channels.first(where: { $0.id == id })
     }
@@ -815,7 +795,7 @@ final class KidsTubeStore: ObservableObject {
         selectedPlaylistId = nil
         selectedCategory = .all
         discoveryFeedOrder = []
-        activeVideo = nil
+        if activeVideo != nil { stopActivePlayback() }
         refreshDailyCountersIfNeeded()
         evaluateScreenTimeLock()
         saveActivityToDisk()
@@ -869,11 +849,15 @@ final class KidsTubeStore: ObservableObject {
         recordWatchStart(video: video)
     }
 
-    func closePlayer() {
+    func stopActivePlayback() {
         PersistentYouTubePlayerEngine.shared.stopAndPark()
         AppOrientationDelegate.applyOrientation(.allButUpsideDown)
         isPlayerMinimized = false
         activeVideo = nil
+    }
+
+    func closePlayer() {
+        stopActivePlayback()
         unsavedWatchTickCounter = 0
         flushSaveNow()
     }
@@ -1038,6 +1022,7 @@ final class KidsTubeStore: ObservableObject {
         guard isAppActive else { return }
         refreshDailyCountersIfNeeded()
         if let playing = activeVideo,
+           PersistentYouTubePlayerEngine.shared.isPlaying,
            let idx = children.firstIndex(where: { $0.id == activeChild.id }) {
             children[idx].watchedSecondsToday += 5
             let histKey = "\(activeChild.id)_\(playing.id)"
@@ -1090,10 +1075,7 @@ final class KidsTubeStore: ObservableObject {
             timeLockReason = nextReason
         }
         if nextLocked && activeVideo != nil {
-            PersistentYouTubePlayerEngine.shared.stopAndPark()
-            AppOrientationDelegate.applyOrientation(.allButUpsideDown)
-            isPlayerMinimized = false
-            activeVideo = nil
+            stopActivePlayback()
         }
     }
 
@@ -1267,7 +1249,7 @@ final class KidsTubeStore: ObservableObject {
         guard let idx = channels.firstIndex(where: { $0.id == channel.id }) else { return }
         channels[idx].status = status
         if status == .locked {
-            if activeVideo?.channelId == channel.id { activeVideo = nil }
+            if activeVideo?.channelId == channel.id { stopActivePlayback() }
             if selectedChannelId == channel.id { selectedChannelId = nil; selectedPlaylistId = nil }
         }
         saveToDisk()
@@ -1304,9 +1286,10 @@ final class KidsTubeStore: ObservableObject {
             channels[idx].moderationMode = .modeAAuto
         }
         // Immediately stop playback if active video is no longer permitted under playlist restriction
+        rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == channel.id {
             let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
-            if !stillAllowed { activeVideo = nil }
+            if !stillAllowed { stopActivePlayback() }
         }
         saveToDisk()
         if !restricted {
@@ -1333,13 +1316,6 @@ final class KidsTubeStore: ObservableObject {
         guard target >= 0 && target < channels.count else { return }
         let item = channels.remove(at: idx)
         channels.insert(item, at: target)
-        saveToDisk()
-    }
-
-    func moveChannelToTop(_ channel: ManagedChannel) {
-        guard let idx = channels.firstIndex(where: { $0.id == channel.id }), idx > 0 else { return }
-        let item = channels.remove(at: idx)
-        channels.insert(item, at: 0)
         saveToDisk()
     }
 
@@ -1396,7 +1372,7 @@ final class KidsTubeStore: ObservableObject {
     func removeChannel(_ channel: ManagedChannel) {
         channels.removeAll { $0.id == channel.id }
         videos.removeAll { $0.channelId == channel.id }
-        if activeVideo?.channelId == channel.id { activeVideo = nil }
+        if activeVideo?.channelId == channel.id { stopActivePlayback() }
         if selectedChannelId == channel.id { selectedChannelId = nil; selectedPlaylistId = nil }
         saveToDisk()
         showToast(language == .vi ? "Đã gỡ kênh \(channel.name)" : "Removed \(channel.name)", isError: false)
@@ -1406,7 +1382,7 @@ final class KidsTubeStore: ObservableObject {
         guard let idx = videos.firstIndex(where: { $0.id == video.id }) else { return }
         videos[idx].status = status
         if status != .approved && activeVideo?.id == video.id {
-            activeVideo = nil
+            stopActivePlayback()
         }
         saveToDisk()
     }
@@ -1543,9 +1519,10 @@ final class KidsTubeStore: ObservableObject {
             lastGlobalSyncAt = Date()
 
             // Immediately stop active playback if playing video on this channel is NOT in the playlist(s)
+            rebuildDerivedCache()
             if let playing = activeVideo, playing.channelId == targetChannel.id {
                 let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
-                if !stillAllowed { activeVideo = nil }
+                if !stillAllowed { stopActivePlayback() }
             }
 
             saveToDisk()
@@ -1642,9 +1619,10 @@ final class KidsTubeStore: ObservableObject {
         lastGlobalSyncAt = Date()
         sanitizeState()
 
+        rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == targetChannel.id {
             let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
-            if !stillAllowed { activeVideo = nil }
+            if !stillAllowed { stopActivePlayback() }
         }
 
         saveToDisk()
@@ -1694,9 +1672,10 @@ final class KidsTubeStore: ObservableObject {
         // 3. Only removals occurred
         if let idx = channels.firstIndex(where: { $0.id == channelId }) {
             let ch = channels[idx]
+            rebuildDerivedCache()
             if let playing = activeVideo, playing.channelId == ch.id {
                 let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
-                if !stillAllowed { activeVideo = nil }
+                if !stillAllowed { stopActivePlayback() }
             }
             saveToDisk()
             if ch.playlists.isEmpty {
@@ -1736,9 +1715,10 @@ final class KidsTubeStore: ObservableObject {
             channels[idx].moderationMode = .modeAAuto
         }
 
+        rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == channel.id {
             let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
-            if !stillAllowed { activeVideo = nil }
+            if !stillAllowed { stopActivePlayback() }
         }
 
         saveToDisk()
@@ -2071,12 +2051,6 @@ final class KidsTubeStore: ObservableObject {
     }
 
     // MARK: - Quick Family Sync Code (iPhone <-> iPad)
-
-    func exportFamilySyncCode() -> String? {
-        let payload = makeBackupPayload(historyLimit: 40)
-        guard let data = try? JSONEncoder().encode(payload) else { return nil }
-        return data.base64EncodedString()
-    }
 
     func importFamilySyncCode(_ code: String) -> Bool {
         let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)

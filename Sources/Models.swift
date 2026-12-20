@@ -150,40 +150,6 @@ enum LearningCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         case .creativity: return "DB2777"
         }
     }
-
-    func subtopics(lang: AppLanguage) -> [String] {
-        switch self {
-        case .all: return []
-        case .english:
-            return lang == .vi
-                ? ["Mầm non", "Tiểu học", "Phát âm", "Từ vựng", "Giao tiếp", "Bài hát & Truyện"]
-                : ["Preschool", "Primary", "Phonics", "Vocabulary", "Speaking", "Songs & Stories"]
-        case .science:
-            return lang == .vi
-                ? ["Động vật", "Thực vật", "Cơ thể người", "Vũ trụ", "Đại dương", "Thí nghiệm vui"]
-                : ["Animals", "Plants", "Human Body", "Space", "Ocean", "Experiments"]
-        case .math:
-            return lang == .vi
-                ? ["Toán cơ bản", "Phép tính", "Hình học", "Toán tư duy", "Toán thực tế"]
-                : ["Basic Math", "Arithmetic", "Geometry", "Math Thinking", "Real-World Math"]
-        case .logic:
-            return lang == .vi
-                ? ["Giải đố", "Tìm quy luật", "Ghi nhớ", "Tư duy phản biện", "Giải quyết vấn đề"]
-                : ["Riddles", "Patterns", "Memory", "Critical Thinking", "Problem Solving"]
-        case .world:
-            return lang == .vi
-                ? ["Địa lý", "Lịch sử", "Văn hóa", "Các quốc gia", "Thiên nhiên"]
-                : ["Geography", "History", "Culture", "Countries", "Nature"]
-        case .lifeSkills:
-            return lang == .vi
-                ? ["Giao tiếp", "Tự lập", "Quản lý cảm xúc", "Ứng xử", "An toàn cá nhân"]
-                : ["Communication", "Independence", "Emotions", "Manners", "Personal Safety"]
-        case .creativity:
-            return lang == .vi
-                ? ["Hội họa", "Âm nhạc", "Thủ công", "Nghệ thuật", "Sáng tạo"]
-                : ["Drawing", "Music", "Crafts", "Arts", "Creativity"]
-        }
-    }
 }
 
 // MARK: - Child, Channel, Video & Live Search Models

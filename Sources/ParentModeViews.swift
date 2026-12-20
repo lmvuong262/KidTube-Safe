@@ -89,8 +89,12 @@ struct ParentAuthGateSheet: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "faceid")
-                                Text(ParentalSecurityVault.biometricLabel())
-                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                Text(
+                                    lockoutSeconds > 0
+                                        ? (store.language == .vi ? "Quên PIN? Mở bằng \(ParentalSecurityVault.biometricLabel())" : "Forgot PIN? Use \(ParentalSecurityVault.biometricLabel())")
+                                        : ParentalSecurityVault.biometricLabel()
+                                )
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
@@ -1716,6 +1720,7 @@ private struct ParentVideosManagerView: View {
     @ObservedObject var store: KidsTubeStore
     @State private var statusFilter: VideoApprovalStatus = .approved
     @State private var filterChannelId: String? = nil
+    @State private var videoSearchQuery: String = ""
     @State private var displayLimit: Int = 45
     @State private var showManualAdd = false
     @State private var manualAddType: Int = 1 // 0 = 1 Video, 1 = Playlist
@@ -1733,13 +1738,18 @@ private struct ParentVideosManagerView: View {
 
     private var filteredVideos: [ManagedVideo] {
         let selectedCh = filterChannelId.flatMap { cid in store.channels.first(where: { $0.id == cid }) }
+        let q = videoSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.videos.filter { vid in
             guard vid.status == statusFilter else { return false }
             if let ch = selectedCh {
                 if ch.isRestrictedToPlaylists && statusFilter == .approved {
-                    return store.videoMatchesChannelForKids(vid, channel: ch)
+                    if !store.videoMatchesChannelForKids(vid, channel: ch) { return false }
+                } else if vid.channelId != ch.id {
+                    return false
                 }
-                return vid.channelId == ch.id
+            }
+            if !q.isEmpty {
+                return vid.title.lowercased().contains(q) || vid.channelName.lowercased().contains(q)
             }
             return true
         }
@@ -1748,6 +1758,32 @@ private struct ParentVideosManagerView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 12) {
+                // 0. Quick Video Search Bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        store.language == .vi ? "Tìm nhanh video theo tiêu đề hoặc kênh..." : "Search videos by title or channel...",
+                        text: $videoSearchQuery
+                    )
+                    .font(.system(.caption, design: .rounded))
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    if !videoSearchQuery.isEmpty {
+                        Button { videoSearchQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(uiColor: .systemBackground))
+                .clipShape(Capsule())
+
                 // 1. Horizontal Channel Filter Strip
                 if !store.channels.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -2602,9 +2638,8 @@ private struct ParentThemesAndSettingsView: View {
     @State private var showSyncImport = false
     @State private var showChangePIN = false
     @State private var newPINText = ""
+    @State private var confirmNewPINText = ""
     @State private var uiClockTick = Date()
-
-    private let relativeClockTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     private static let logTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
@@ -2614,11 +2649,11 @@ private struct ParentThemesAndSettingsView: View {
     private var accent: Color { store.festiveTheme.accentColor }
 
     private var appMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.9.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.0"
     }
 
     private var appBuildVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "28"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "29"
     }
 
     private var fullVersionLabel: String {
@@ -2917,7 +2952,7 @@ private struct ParentThemesAndSettingsView: View {
                                 Image(systemName: "key.fill")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(accent)
-                                TextField(store.language == .vi ? "Mã Gia Đình (VD: BAPBO-HOME)" : "Family Code", text: $familyKeyInput)
+                                TextField(store.language == .vi ? "Mã Gia Đình (VD: BB-9F4K-2M8X)" : "Family Code", text: $familyKeyInput)
                                     .font(.system(.caption, design: .monospaced).weight(.bold))
                                     .textInputAutocapitalization(.characters)
                                     .disableAutocorrection(true)
@@ -2972,11 +3007,17 @@ private struct ParentThemesAndSettingsView: View {
                             Button {
                                 saveFamilyIdentity(silent: true)
                                 if let code = store.exportSmartSyncCode() {
-                                    UIPasteboard.general.string = code
+                                    UIPasteboard.general.setItems(
+                                        [[UIPasteboard.typeAutomatic: code]],
+                                        options: [
+                                            .expirationDate: Date().addingTimeInterval(60),
+                                            .localOnly: true
+                                        ]
+                                    )
                                     store.showToast(
                                         store.language == .vi
-                                            ? "Đã copy mã ghép nối! Dán sang máy khác để tự đồng bộ."
-                                            : "Pairing code copied!",
+                                            ? "Đã copy mã ghép nối (tự xóa sau 60s). Chỉ gửi qua tin nhắn riêng!"
+                                            : "Pairing code copied (auto-clears in 60s). Share privately only!",
                                         isError: false
                                     )
                                 }
@@ -3310,30 +3351,46 @@ private struct ParentThemesAndSettingsView: View {
                     }
 
                     if showChangePIN {
-                        HStack(spacing: 8) {
-                            SecureField(store.language == .vi ? "PIN mới (4–6 số)" : "New PIN", text: $newPINText)
+                        VStack(spacing: 8) {
+                            SecureField(store.language == .vi ? "PIN mới (4–6 số)" : "New PIN (4–6 digits)", text: $newPINText)
                                 .keyboardType(.numberPad)
                                 .padding(9)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            Button {
-                                if ParentalSecurityVault.savePIN(newPINText) {
-                                    newPINText = ""
-                                    showChangePIN = false
-                                    store.notifyParentalPINChanged()
-                                    store.showToast(store.language == .vi ? "Đã đổi & đồng bộ PIN." : "PIN saved & synced.", isError: false)
-                                } else {
-                                    store.showToast(store.language == .vi ? "Cần 4–6 số." : "4–6 digits.", isError: true)
+
+                            HStack(spacing: 8) {
+                                SecureField(store.language == .vi ? "Nhập lại PIN mới" : "Confirm new PIN", text: $confirmNewPINText)
+                                    .keyboardType(.numberPad)
+                                    .padding(9)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                Button {
+                                    let trimmed = newPINText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let confirm = confirmNewPINText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard trimmed == confirm else {
+                                        store.showToast(store.language == .vi ? "2 lần nhập PIN chưa khớp." : "PIN confirmation does not match.", isError: true)
+                                        return
+                                    }
+                                    if ParentalSecurityVault.savePIN(trimmed) {
+                                        newPINText = ""
+                                        confirmNewPINText = ""
+                                        showChangePIN = false
+                                        store.notifyParentalPINChanged()
+                                        store.showToast(store.language == .vi ? "Đã đổi & đồng bộ PIN." : "PIN saved & synced.", isError: false)
+                                    } else {
+                                        store.showToast(store.language == .vi ? "Cần 4–6 chữ số." : "4–6 digits required.", isError: true)
+                                    }
+                                } label: {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .black))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 34, height: 34)
+                                        .background(accent)
+                                        .clipShape(Circle())
                                 }
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 13, weight: .black))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
-                                    .background(accent)
-                                    .clipShape(Circle())
+                                .buttonStyle(TactileControlButtonStyle())
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -3341,7 +3398,7 @@ private struct ParentThemesAndSettingsView: View {
                 .background(Color(uiColor: .systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Card 4: App Version & Build Info (Live Bundle Metadata)
+                // Card 5: App Version & Build Info (Live Bundle Metadata)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 11) {
                         Image("BapBoAvatar")
@@ -3423,8 +3480,12 @@ private struct ParentThemesAndSettingsView: View {
         .onAppear {
             loadSyncFieldsFromStore()
         }
-        .onReceive(relativeClockTimer) { now in
-            uiClockTick = now
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled else { break }
+                uiClockTick = Date()
+            }
         }
     }
 
@@ -3458,9 +3519,9 @@ private struct ParentThemesAndSettingsView: View {
 
     private func saveFamilyIdentity(silent: Bool = false) {
         let cleanKey = familyKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard cleanKey.count >= 4 else {
+        guard cleanKey.count >= 8 else {
             if !silent {
-                store.showToast(store.language == .vi ? "Mã Gia Đình cần tối thiểu 4 ký tự." : "Family code needs at least 4 chars.", isError: true)
+                store.showToast(store.language == .vi ? "Mã Gia Đình bảo mật cần tối thiểu 8 ký tự (VD: BB-9F4K-2M8X)." : "Family code needs at least 8 characters.", isError: true)
             }
             return
         }

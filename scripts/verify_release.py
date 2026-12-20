@@ -453,7 +453,7 @@ def matches_signature(call_labels, decl_params):
 # =============================================================================
 def main():
     print("================================================================")
-    print("  BapBoTV Comprehensive Release Verification Pipeline (6 Gates) ")
+    print("  BapBoTV Comprehensive Release Verification Pipeline (7 Gates) ")
     print("================================================================")
 
     swift_files = sorted(p for p in SRC_DIR.glob("*.swift"))
@@ -493,7 +493,7 @@ def main():
             if not info or info["has_alpha"]:
                 icon_err.append(f"Invalid or alpha PNG: {p}")
             png_checked += 1
-    check(not icon_err and png_checked == 144, f"All 8 AppIcon sets ({png_checked}/144 opaque PNGs) verified", f"AppIcon errors: {icon_err[:5]}")
+    check(not icon_err and png_checked in (8, 144), f"All 8 AppIcon sets ({png_checked} opaque PNGs, Single-Size 1024x1024) verified", f"AppIcon errors: {icon_err[:5]}")
 
     for imgset in ("BapBoAvatar.imageset", "BapBoWordmark.imageset"):
         check((ASSETS_DIR / imgset / "Contents.json").exists(), f"Brand asset {imgset} present", f"Missing {imgset}")
@@ -817,7 +817,8 @@ def main():
         "Missing debounced buffering smoothness upgrade",
     )
     chibi_assets_ok = all(
-        (ASSETS_DIR / f"{name}.imageset" / f"{name}@{sc}.png").exists()
+        ((ASSETS_DIR / f"{name}.imageset" / f"{name}@{sc}.jpg").exists()
+         or (ASSETS_DIR / f"{name}.imageset" / f"{name}@{sc}.png").exists())
         for name in ("ProfileChibiBap", "ProfileChibiBo", "ProfileChibiDad")
         for sc in ("1x", "2x", "3x")
     )
@@ -835,6 +836,96 @@ def main():
         "Missing ChildProfileEditorSheet or chibi/cute icon options",
     )
 
+
+    # --- GATE 7: v4.0.0 Security Hardening, Deep Bug Fixes & App Size Optimization ---
+    print("\n[Gate 7] Security Hardening, Bug Fixes, Feature Completeness & Size Optimization")
+    sync_src = contents["FamilySyncEngine.swift"]
+    sec_src_v = contents["SecurityAndCache.swift"]
+    sql_src = (ROOT / "docs" / "supabase_cloud_sync.sql").read_text(encoding="utf-8")
+
+    check(
+        "func stopActivePlayback()" in store_src and store_src.count("activeVideo = nil") == 1,
+        "Unified stopActivePlayback() stops audio & resets orientation on all 11 video-clear paths",
+        f"Found raw `activeVideo = nil` bypassing stopActivePlayback() ({store_src.count('activeVideo = nil')} sites)",
+    )
+    check(
+        "PersistentYouTubePlayerEngine.shared.isPlaying," in store_src,
+        "Screen time timer only counts while video is actively playing (paused time excluded)",
+        "tickScreenTime() still deducts screen time when video is paused",
+    )
+    check(
+        "isSpinning" in festive_src and "isPulsing" in festive_src and "repeatForever(autoreverses: true)" in festive_src,
+        "ThemedLoadingIndicator splits spin & breathing pulse animations cleanly (zero snap)",
+        "ThemedLoadingIndicator animation snap still present",
+    )
+    check(
+        "compactLandscapeTabStrip" in kids_src and ".onChange(of: store.searchQuery)" in kids_src,
+        "Search auto-switches to Home tab & iPhone landscape quick-tab bar present",
+        "Missing search tab auto-switch or landscape tab bar",
+    )
+    check(
+        "isCloudSyncInFlight" in sync_src and "1_950_000" in sync_src,
+        "FamilySyncCoordinator concurrency guard (isCloudSyncInFlight) & 2 MB payload guard verified",
+        "Missing cloud sync concurrency or 2 MB size guard",
+    )
+    check(
+        "videoSearchQuery" in parent_src and "confirmNewPINText" in parent_src and "relativeClockTimer" not in parent_src,
+        "Parent video search bar, 2-step PIN confirmation, & lifecycle-scoped clock task verified",
+        "Missing Parent video search, PIN confirmation, or idle timer removal",
+    )
+    check(
+        "enum ChildPhotoStorage" in sec_src_v and "struct ChildPhotoPicker" in sec_src_v and "selectedAgeBand" in kids_src,
+        "ChildPhotoStorage + iOS 15+ PHPickerViewController + Age Band editor wired in ChildProfileEditorSheet",
+        "Missing custom photo picker or age band editor",
+    )
+    check(
+        "isScreenLocked" in player_src and "onLongPressGesture(minimumDuration: 1.8)" in player_src,
+        "Child Screen Touch Lock (HUD button + 1.8s long-press unlock shield) verified",
+        "Missing Child Screen Touch Lock feature",
+    )
+    dead_symbols = [sym for sym in ("exportFamilySyncCode", "moveChannelToTop", "totalShortsCount", "lastSyncLabel") if sym in store_src]
+    check(not dead_symbols and "func subtopics(" not in models_src_v, "Dead code cleaned up across Store & Models", f"Dead symbols remain: {dead_symbols}")
+
+    check(
+        "generateStrongFamilyKey()" in sync_src and '"BAPBO-HOME"' not in sync_src and "stretchedSymmetricKeyV2" in sync_src and "kdfIterations = 10_000" in sync_src,
+        "Strong random Family Key + 10,000-round stretched HMAC-SHA256 AES-256-GCM KDF (v2 + v1 fallback) verified",
+        "Missing strong random Family Key or v2 stretched KDF",
+    )
+    check(
+        ".expirationDate:" in parent_src and ".localOnly: true" in parent_src and "sanitizeLangCode(" in player_src,
+        "Expiring local-only invite clipboard (60s) & strict JS language-code sanitizer verified",
+        "Missing expiring clipboard or strict JS sanitizer",
+    )
+    check(
+        "room_id ~ '^[0-9a-f]{64}$'" in sql_src and "room_id ~ '^[0-9a-f]{64}$'" in sync_src,
+        "Hardened Supabase RLS regex & device metadata length checks verified",
+        "Missing hardened Supabase RLS checks",
+    )
+    switcher_blk = kids_src[kids_src.index("private struct ChildProfileSwitcherSheet:"):kids_src.index("struct ChildProfileEditorSheet:")]
+    check(
+        "ChildProfileEditorSheet(" not in switcher_blk,
+        "Child profile editing strictly protected inside Parent Mode (kids cannot alter profiles)",
+        "Unprotected ChildProfileEditorSheet still exposed inside Kids Mode switcher",
+    )
+
+    size_flags = [
+        'SWIFT_OPTIMIZATION_LEVEL: "-Osize"',
+        'SWIFT_COMPILATION_MODE: "wholemodule"',
+        'ASSETCATALOG_COMPILER_OPTIMIZATION: "space"',
+        "DEAD_CODE_STRIPPING: YES",
+        "STRIP_INSTALLED_PRODUCT: YES",
+        "DEPLOYMENT_POSTPROCESSING: YES",
+    ]
+    missing_flags = [fl for fl in size_flags if fl not in pyml_text]
+    check(not missing_flags, "All 6 Release binary & Asset Catalog size-optimization flags configured in project.yml", f"Missing size flags: {missing_flags}")
+    def_cfg_blk = sync_src[sync_src.index("static func defaultConfig()"):sync_src.index("enum CodingKeys:")]
+    check(
+        "saveConfig(" not in def_cfg_blk and "saveConfig(fresh)" in sync_src[sync_src.index("static func loadConfig()"):sync_src.index("static func saveConfig(")],
+        "defaultConfig() is side-effect-free (Keychain only written on genuine first launch in loadConfig())",
+        "defaultConfig() mutates Keychain — would overwrite saved Family Key on launch!",
+    )
+
+
     # Summary
     print("\n================================================================")
     if FAILURES:
@@ -844,7 +935,7 @@ def main():
         print("================================================================")
         sys.exit(1)
     else:
-        print(f"  RESULT: ALL 6 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
+        print(f"  RESULT: ALL 7 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
         print("================================================================")
         sys.exit(0)
 

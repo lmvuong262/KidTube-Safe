@@ -1,17 +1,17 @@
 {
   "images": [
     {
-      "filename": "ProfileChibiBo@1x.png",
+      "filename": "ProfileChibiBo@1x.jpg",
       "idiom": "universal",
       "scale": "1x"
     },
     {
-      "filename": "ProfileChibiBo@2x.png",
+      "filename": "ProfileChibiBo@2x.jpg",
       "idiom": "universal",
       "scale": "2x"
     },
     {
-      "filename": "ProfileChibiBo@3x.png",
+      "filename": "ProfileChibiBo@3x.jpg",
       "idiom": "universal",
       "scale": "3x"
     }

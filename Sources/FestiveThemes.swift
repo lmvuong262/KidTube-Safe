@@ -2198,7 +2198,8 @@ struct ThemedLoadingIndicator: View {
     var label: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isAnimating = false
+    @State private var isSpinning = false
+    @State private var isPulsing = false
 
     private var ringColors: [Color] {
         switch theme {
@@ -2282,7 +2283,7 @@ struct ThemedLoadingIndicator: View {
                     style: StrokeStyle(lineWidth: lineW, lineCap: .round)
                 )
                 .frame(width: size, height: size)
-                .rotationEffect(.degrees(isAnimating ? 360 : 0))
+                .rotationEffect(.degrees(isSpinning ? 360 : 0))
 
             // Orbiting thematic highlight spark
             if size >= 24 {
@@ -2291,7 +2292,7 @@ struct ThemedLoadingIndicator: View {
                     .frame(width: dotSize, height: dotSize)
                     .shadow(color: orbitDotColor.opacity(0.8), radius: 3)
                     .offset(y: -size * 0.5)
-                    .rotationEffect(.degrees(isAnimating ? 360 : 0))
+                    .rotationEffect(.degrees(isSpinning ? 360 : 0))
             }
 
             // Center Theme Emblem
@@ -2300,8 +2301,8 @@ struct ThemedLoadingIndicator: View {
                     .font(.system(size: size * 0.36, weight: .black))
                     .foregroundStyle(centerSymbolColor)
                     .offset(x: theme == .classic ? size * 0.025 : 0)
-                    .rotationEffect(.degrees(rotatesCenterEmblem && isAnimating ? 180 : 0))
-                    .scaleEffect(isAnimating ? 1.08 : 0.90)
+                    .rotationEffect(.degrees(rotatesCenterEmblem && isSpinning ? 360 : 0))
+                    .scaleEffect(isPulsing ? 1.08 : 0.92)
             }
         }
         .frame(width: size, height: size)
@@ -2348,7 +2349,10 @@ struct ThemedLoadingIndicator: View {
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
-                isAnimating = true
+                isSpinning = true
+            }
+            withAnimation(.easeInOut(duration: 0.90).repeatForever(autoreverses: true)) {
+                isPulsing = true
             }
         }
     }
