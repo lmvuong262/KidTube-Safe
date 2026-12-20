@@ -60,11 +60,13 @@ enum KidsTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    func title(lang: AppLanguage) -> String {
+    func title(lang: AppLanguage, isParent: Bool = false) -> String {
         switch self {
         case .home: return lang == .vi ? "Trang chủ" : "Home"
         case .categories: return lang == .vi ? "Danh mục" : "Topics"
-        case .channels: return lang == .vi ? "Kênh của bé" : "Channels"
+        case .channels:
+            if isParent { return lang == .vi ? "Kênh đăng ký" : "Subscriptions" }
+            return lang == .vi ? "Kênh của bé" : "Channels"
         case .favorites: return lang == .vi ? "Yêu thích" : "Favorites"
         case .history: return lang == .vi ? "Lịch sử" : "History"
         }
@@ -214,6 +216,11 @@ struct YouTubeChannelSearchResult: Identifiable, Equatable, Sendable {
     let suggestedCategory: LearningCategory
 }
 
+struct LiveYouTubeSearchBundle: Sendable {
+    let channels: [YouTubeChannelSearchResult]
+    let videos: [ManagedVideo]
+}
+
 struct YouTubeChannelPlaylistSummary: Identifiable, Equatable, Sendable {
     let id: String // YouTube Playlist ID (PL..., OLAK...)
     let title: String
@@ -241,6 +248,13 @@ struct ChildProfile: Identifiable, Codable, Equatable, Sendable {
     var watchedDateStamp: String
     var lastTimeResetAt: Date? = nil
     var favoriteVideoIDs: [String]
+    var isParentProfile: Bool? = nil
+
+    static let defaultChildDailyLimitMinutes: Int = 180 // 3 hours / day
+
+    var isParent: Bool {
+        isParentProfile == true
+    }
 
     struct AvatarPreset: Identifiable, Equatable {
         let id: String

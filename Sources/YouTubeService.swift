@@ -215,6 +215,137 @@ enum YouTubeSyncService {
         }
     }
 
+
+    // MARK: - Unrestricted Live YouTube Video + Channel Search (For Parent Profile)
+
+    static func searchYouTubeLive(
+        query: String,
+        limitVideos: Int = 28,
+        limitChannels: Int = 6
+    ) async throws -> LiveYouTubeSearchBundle {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return LiveYouTubeSearchBundle(channels: [], videos: [])
+        }
+
+        // Direct YouTube video URL / ID paste support
+        if let directVidId = YouTubeValidator.extractVideoID(from: trimmed) {
+            let directVideo = ManagedVideo(
+                id: directVidId,
+                channelId: "direct_\(directVidId)",
+                channelName: "YouTube",
+                title: trimmed.hasPrefix("http") ? "YouTube Video (\(directVidId))" : trimmed,
+                descriptionSnippet: nil,
+                categories: [.world],
+                durationText: "HD",
+                publishedText: currentDateStamp(),
+                status: .approved,
+                isShort: YouTubeValidator.isShortURL(trimmed),
+                playlistId: nil,
+                isManualAdded: true
+            )
+            return LiveYouTubeSearchBundle(channels: [], videos: [directVideo])
+        }
+
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        guard let url = URL(string: "https://www.youtube.com/results?search_query=\(encoded)") else {
+            return LiveYouTubeSearchBundle(channels: [], videos: [])
+        }
+
+        let html = try await fetchDesktopHTML(from: url)
+        var foundChannels: [YouTubeChannelSearchResult] = []
+        var seenChannelIDs = Set<String>()
+        var foundVideos: [ManagedVideo] = []
+        var seenVideoIDs = Set<String>()
+
+        if let rootJSON = extractBalancedJSON(from: html, markers: ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]) {
+            collectChannelRenderers(from: rootJSON, into: &foundChannels, seen: &seenChannelIDs, limit: limitChannels)
+            collectLiveSearchVideos(from: rootJSON, into: &foundVideos, seen: &seenVideoIDs, limit: limitVideos)
+        }
+
+        return LiveYouTubeSearchBundle(channels: foundChannels, videos: foundVideos)
+    }
+
+    private static func collectLiveSearchVideos(
+        from node: Any,
+        into results: inout [ManagedVideo],
+        seen: inout Set<String>,
+        limit: Int,
+        depth: Int = 0
+    ) {
+        guard results.count < limit, depth < 48 else { return }
+        if let dict = node as? [String: Any] {
+            if let r = (dict["videoRenderer"] as? [String: Any])
+                ?? (dict["compactVideoRenderer"] as? [String: Any]) {
+                if let vid = parseLiveSearchVideoRenderer(r), !seen.contains(vid.id) {
+                    seen.insert(vid.id)
+                    results.append(vid)
+                }
+                return
+            }
+            for value in dict.values {
+                collectLiveSearchVideos(from: value, into: &results, seen: &seen, limit: limit, depth: depth + 1)
+                if results.count >= limit { return }
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                collectLiveSearchVideos(from: element, into: &results, seen: &seen, limit: limit, depth: depth + 1)
+                if results.count >= limit { return }
+            }
+        }
+    }
+
+    private static func parseLiveSearchVideoRenderer(_ r: [String: Any]) -> ManagedVideo? {
+        guard let vid = r["videoId"] as? String, YouTubeValidator.isValidVideoID(vid),
+              let title = extractText(r["title"]), !title.isEmpty else {
+            return nil
+        }
+        let duration = extractText(r["lengthText"]) ?? "HD"
+        let published = extractText(r["publishedTimeText"]) ?? currentDateStamp()
+
+        var channelName = extractText(r["ownerText"]) ?? extractText(r["longBylineText"]) ?? "YouTube"
+        if channelName.isEmpty { channelName = "YouTube" }
+
+        var channelId = ""
+        for key in ["ownerText", "longBylineText", "shortBylineText"] {
+            if let ownerObj = r[key] as? [String: Any],
+               let runs = ownerObj["runs"] as? [[String: Any]],
+               let first = runs.first,
+               let nav = first["navigationEndpoint"] as? [String: Any],
+               let browse = nav["browseEndpoint"] as? [String: Any],
+               let bid = browse["browseId"] as? String,
+               YouTubeValidator.isValidChannelID(bid) {
+                channelId = bid
+                break
+            }
+        }
+        if channelId.isEmpty {
+            channelId = "yt_\(vid)"
+        }
+
+        var isShort = YouTubeValidator.looksLikeShortMetadata(title: title, description: nil)
+        if let nav = r["navigationEndpoint"] as? [String: Any], nav["reelWatchEndpoint"] != nil {
+            isShort = true
+        }
+
+        let cats = VideoAutoCategorizer.classifyVideo(title: title, description: nil, channelName: channelName, fallback: .world)
+
+        return ManagedVideo(
+            id: vid,
+            channelId: channelId,
+            channelName: channelName,
+            title: title,
+            descriptionSnippet: nil,
+            categories: cats,
+            durationText: duration.isEmpty ? (isShort ? "SHORTS" : "HD") : duration,
+            publishedText: published,
+            status: .approved,
+            isShort: isShort,
+            playlistId: nil,
+            isManualAdded: false
+        )
+    }
+
     // MARK: - Live Real-Time YouTube Channel Search
 
     static func searchChannelsLive(query: String, limit: Int = 15) async throws -> [YouTubeChannelSearchResult] {

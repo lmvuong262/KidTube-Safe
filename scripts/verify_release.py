@@ -903,9 +903,30 @@ def main():
     )
     switcher_blk = kids_src[kids_src.index("private struct ChildProfileSwitcherSheet:"):kids_src.index("struct ChildProfileEditorSheet:")]
     check(
-        "ChildProfileEditorSheet(store: store, child: nil)" in switcher_blk and "ChildProfileEditorSheet(store: store, child: target)" in switcher_blk,
-        "Kids Mode profile switcher freely supports adding & editing child profiles without Parent Mode",
-        "Missing Add/Edit child profile capability in Kids Mode ChildProfileSwitcherSheet",
+        "child: nil" not in switcher_blk and "Thêm bé" not in switcher_blk and "onRequestParentSwitch(" in switcher_blk,
+        "Adding profiles removed from outside switcher (Parent Settings only) & switching to Parent Profile requires PIN/FaceID",
+        "Outside switcher still allows adding profiles or lacks Parent Profile PIN gate",
+    )
+    check(
+        "var isParentProfile: Bool? = nil" in models_src_v
+        and "static let defaultChildDailyLimitMinutes: Int = 180" in models_src_v
+        and "ForEach([30, 60, 90, 120, 180]" in parent_src,
+        "Child daily limit upgraded to 3 hours/day (180 min) with 30p–3h presets & Parent Profile model ready",
+        "Missing 3-hour (180 min) child daily limit or isParentProfile field",
+    )
+    check(
+        "static func searchYouTubeLive(" in yt_src
+        and "func triggerParentLiveSearch(" in store_src
+        and "func subscribeChannelForActiveParent(" in store_src
+        and "func unsubscribeChannelForActiveParent(" in store_src
+        and "parentLiveYouTubeResultsSection(" in kids_src,
+        "Parent Profile unrestricted live YouTube search, free channel subscription & zero time/moderation limits verified",
+        "Missing Parent Profile live YouTube search or free channel subscription wiring",
+    )
+    check(
+        "if child.isParent {" in store_src and "if activeChild.isParent {" in store_src and "newProfileIsParent" in parent_src,
+        "Parent Profile bypasses all screen-time locks & can be created inside Parent Settings",
+        "Missing Parent Profile screen-time bypass or creation UI in Parent Settings",
     )
 
     size_flags = [

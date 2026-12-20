@@ -2810,17 +2810,19 @@ struct KidsPlayerOverlay: View {
                 unmutePillButton
             }
 
-            HStack(spacing: 5) {
-                Image(systemName: "clock.fill")
-                    .font(.system(size: 11))
-                Text("\(max(0, store.remainingSecondsToday / 60))p")
-                    .font(.system(.caption, design: .rounded).weight(.bold))
+            if !store.isActiveProfileParent {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 11))
+                    Text("\(max(0, store.remainingSecondsToday / 60))p")
+                        .font(.system(.caption, design: .rounded).weight(.bold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.12))
+                .foregroundStyle(.white.opacity(0.9))
+                .clipShape(Capsule())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.12))
-            .foregroundStyle(.white.opacity(0.9))
-            .clipShape(Capsule())
 
             Button {
                 store.toggleFavorite(video)
@@ -2872,12 +2874,42 @@ struct KidsPlayerOverlay: View {
                                 .font(.system(.subheadline, design: .rounded).weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.85))
                                 .lineLimit(1)
-                            Image(systemName: video.primaryCategory.iconName)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(5)
-                                .background(video.primaryCategory.accentColor.opacity(0.45))
-                                .clipShape(Circle())
+
+                            if store.isActiveProfileParent && YouTubeValidator.isValidChannelID(video.channelId) {
+                                let isSub = store.isChannelSubscribedByActiveParent(video.channelId)
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    if isSub {
+                                        store.unsubscribeChannelForActiveParent(video.channelId)
+                                    } else {
+                                        store.subscribeChannelForActiveParent(
+                                            channelId: video.channelId,
+                                            name: video.channelName,
+                                            category: video.primaryCategory
+                                        )
+                                    }
+                                } label: {
+                                    Text(
+                                        isSub
+                                            ? (store.language == .vi ? "Đã đăng ký" : "Subscribed")
+                                            : (store.language == .vi ? "Đăng ký" : "Subscribe")
+                                    )
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(isSub ? Color.white.opacity(0.16) : accent)
+                                    .foregroundStyle(.white)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                            } else {
+                                Image(systemName: video.primaryCategory.iconName)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(video.primaryCategory.accentColor.opacity(0.45))
+                                    .clipShape(Circle())
+                            }
 
                             Spacer(minLength: 4)
 
@@ -3655,7 +3687,14 @@ struct KidsPlayerOverlay: View {
     // MARK: - Helpers
 
     private func refreshRelatedVideos() {
-        let pool = store.approvedVideosForActiveChild.filter { $0.id != video.id }
+        var combinedPool = store.approvedVideosForActiveChild
+        if store.isActiveProfileParent && !store.parentLiveVideos.isEmpty {
+            var seenRel = Set(combinedPool.map { $0.id })
+            for lv in store.parentLiveVideos where seenRel.insert(lv.id).inserted {
+                combinedPool.insert(lv, at: 0)
+            }
+        }
+        let pool = combinedPool.filter { $0.id != video.id }
         let currentCats = Set(video.categories)
         let scored = pool.map { candidate -> (video: ManagedVideo, score: Int) in
             var score = 0

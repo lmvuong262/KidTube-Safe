@@ -45,6 +45,14 @@ final class KidsTubeStore: ObservableObject {
     @Published var isSyncing: Bool = false
     @Published var feedRefreshGeneration: Int = 0
     @Published var toastMessage: String? = nil
+
+    // Unrestricted Live YouTube Search State (Active only for Parent Profile)
+    @Published var parentLiveVideos: [ManagedVideo] = []
+    @Published var parentLiveChannels: [YouTubeChannelSearchResult] = []
+    @Published var isSearchingYouTubeLive: Bool = false
+    @Published var parentLiveSearchError: String? = nil
+    private var parentSearchTask: Task<Void, Never>? = nil
+    private var parentAdHocVideosById: [String: ManagedVideo] = [:]
     @Published var toastIsError: Bool = false
 
     // Automatic Multi-Device Family Sync State (Forwarded to @Published for instant SwiftUI updates)
@@ -415,7 +423,7 @@ final class KidsTubeStore: ObservableObject {
             avatarSymbol: "face.smiling.fill",
             avatarColorHex: "E52D27",
             ageBand: "6-8",
-            dailyLimitMinutes: 45,
+            dailyLimitMinutes: ChildProfile.defaultChildDailyLimitMinutes,
             allowedStartHour: 7,
             allowedEndHour: 21,
             enforceTimeWindow: false,
@@ -423,11 +431,17 @@ final class KidsTubeStore: ObservableObject {
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
             lastTimeResetAt: nil,
-            favoriteVideoIDs: []
+            favoriteVideoIDs: [],
+            isParentProfile: false
         )
     }
 
+    var isActiveProfileParent: Bool {
+        activeChild.isParent
+    }
+
     var remainingSecondsToday: Int {
+        if activeChild.isParent { return 999_999 }
         let limit = max(5, activeChild.dailyLimitMinutes) * 60
         return max(0, limit - activeChild.watchedSecondsToday)
     }
@@ -452,13 +466,17 @@ final class KidsTubeStore: ObservableObject {
         cachedPlaylistVideoIDsByChannel = plVidSets
         cachedPlaylistIDsByChannel = plIDSets
 
-        // 2. Active child favorites & approved channels
+        // 2. Active profile favorites & channels (Parent Profile sees all subscribed/global channels without lock restrictions)
         let child = activeChild
         let cid = child.id
+        let isParentMode = child.isParent
         cachedActiveFavoriteIDSet = Set(child.favoriteVideoIDs)
 
         let approvedChs = channels.filter { ch in
-            ch.status == .approved && (ch.allowedChildIDs.isEmpty || ch.allowedChildIDs.contains(cid))
+            if isParentMode {
+                return ch.allowedChildIDs.isEmpty || ch.allowedChildIDs.contains(cid)
+            }
+            return ch.status == .approved && (ch.allowedChildIDs.isEmpty || ch.allowedChildIDs.contains(cid))
         }
         cachedApprovedChannels = approvedChs
 
@@ -502,10 +520,14 @@ final class KidsTubeStore: ObservableObject {
                     }
                 }
 
-                // Active child approved feed membership
+                // Active profile feed membership (Parent Profile bypasses all moderation & Shorts limits)
                 var isVisibleForChild = false
-                if let activeCh = activeChById[vid.channelId],
-                   videoMatchesChannelFast(vid, channel: activeCh, plVidSets: plVidSets, plIDSets: plIDSets) {
+                if isParentMode {
+                    if activeChById[vid.channelId] != nil {
+                        isVisibleForChild = true
+                    }
+                } else if let activeCh = activeChById[vid.channelId],
+                          videoMatchesChannelFast(vid, channel: activeCh, plVidSets: plVidSets, plIDSets: plIDSets) {
                     isVisibleForChild = true
                 } else {
                     for plCh in restrictedActiveChannels where plCh.id != vid.channelId {
@@ -526,6 +548,13 @@ final class KidsTubeStore: ObservableObject {
 
             case .pending:
                 pendingList.append(vid)
+                if isParentMode && activeChById[vid.channelId] != nil {
+                    approvedList.append(vid)
+                    approvedById[vid.id] = vid
+                    for cat in vid.categories {
+                        catCounts[cat, default: 0] += 1
+                    }
+                }
             case .blocked:
                 blockedCnt += 1
             }
@@ -547,6 +576,11 @@ final class KidsTubeStore: ObservableObject {
                 ordered.append(vid)
             }
             cachedDiscoveryVideos = ordered
+        }
+        if isParentMode {
+            for (vidId, adHoc) in parentAdHocVideosById where approvedById[vidId] == nil {
+                approvedById[vidId] = adHoc
+            }
         }
         cachedApprovedVideosById = approvedById
         cachedPendingVideos = pendingList
@@ -693,13 +727,17 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var favoriteVideosForActiveChild: [ManagedVideo] {
-        cachedApprovedVideos.filter { cachedActiveFavoriteIDSet.contains($0.id) }
+        if activeChild.isParent {
+            return activeChild.favoriteVideoIDs.compactMap { cachedApprovedVideosById[$0] }
+        }
+        return cachedApprovedVideos.filter { cachedActiveFavoriteIDSet.contains($0.id) }
     }
 
     var historyForActiveChild: [WatchHistoryEntry] {
         let cid = activeChild.id
+        let isParent = activeChild.isParent
         return history
-            .filter { $0.childId == cid && cachedApprovedVideosById[$0.videoId] != nil }
+            .filter { $0.childId == cid && (isParent || cachedApprovedVideosById[$0.videoId] != nil) }
             .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
     }
 
@@ -794,6 +832,8 @@ final class KidsTubeStore: ObservableObject {
         selectedChannelId = nil
         selectedPlaylistId = nil
         selectedCategory = .all
+        searchQuery = ""
+        clearParentLiveSearch()
         discoveryFeedOrder = []
         if activeVideo != nil { stopActivePlayback() }
         refreshDailyCountersIfNeeded()
@@ -803,6 +843,9 @@ final class KidsTubeStore: ObservableObject {
 
     func toggleFavorite(_ video: ManagedVideo) {
         guard let idx = children.firstIndex(where: { $0.id == activeChild.id }) else { return }
+        if activeChild.isParent {
+            parentAdHocVideosById[video.id] = video
+        }
         if let existing = children[idx].favoriteVideoIDs.firstIndex(of: video.id) {
             children[idx].favoriteVideoIDs.remove(at: existing)
         } else {
@@ -816,10 +859,17 @@ final class KidsTubeStore: ObservableObject {
         evaluateScreenTimeLock()
         guard !isTimeLimitLocked else { return }
 
-        guard approvedVideosForActiveChild.contains(where: { $0.id == video.id }),
-              YouTubeValidator.isValidVideoID(video.id) else {
-            showToast(language == .vi ? "Video chưa được phụ huynh phê duyệt." : "Video is not approved.", isError: true)
+        guard YouTubeValidator.isValidVideoID(video.id) else {
+            showToast(language == .vi ? "Mã video không hợp lệ." : "Invalid video ID.", isError: true)
             return
+        }
+        if activeChild.isParent {
+            parentAdHocVideosById[video.id] = video
+        } else {
+            guard approvedVideosForActiveChild.contains(where: { $0.id == video.id }) else {
+                showToast(language == .vi ? "Video chưa được phụ huynh phê duyệt." : "Video is not approved.", isError: true)
+                return
+            }
         }
 
         // Immediate tactile confirmation on every video tap
@@ -861,6 +911,181 @@ final class KidsTubeStore: ObservableObject {
         unsavedWatchTickCounter = 0
         flushSaveNow()
     }
+
+    // MARK: - Parent Profile Unrestricted YouTube Search & Free Subscriptions
+
+    func clearParentLiveSearch() {
+        parentSearchTask?.cancel()
+        parentSearchTask = nil
+        parentLiveVideos = []
+        parentLiveChannels = []
+        parentLiveSearchError = nil
+        isSearchingYouTubeLive = false
+    }
+
+    func triggerParentLiveSearch(immediate: Bool = false) {
+        guard isActiveProfileParent else {
+            clearParentLiveSearch()
+            return
+        }
+        parentSearchTask?.cancel()
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else {
+            parentLiveVideos = []
+            parentLiveChannels = []
+            parentLiveSearchError = nil
+            isSearchingYouTubeLive = false
+            return
+        }
+
+        parentSearchTask = Task {
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 420_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self.isSearchingYouTubeLive = true
+                self.parentLiveSearchError = nil
+            }
+            do {
+                let bundle = try await YouTubeSyncService.searchYouTubeLive(query: q, limitVideos: 28, limitChannels: 6)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.parentLiveChannels = bundle.channels
+                    self.parentLiveVideos = bundle.videos
+                    for v in bundle.videos {
+                        self.parentAdHocVideosById[v.id] = v
+                    }
+                    self.isSearchingYouTubeLive = false
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.parentLiveSearchError = error.localizedDescription
+                    self.isSearchingYouTubeLive = false
+                }
+            }
+        }
+    }
+
+    func isChannelSubscribedByActiveParent(_ channelId: String) -> Bool {
+        guard isActiveProfileParent else { return false }
+        return approvedChannelsForActiveChild.contains(where: { $0.id == channelId })
+    }
+
+    func subscribeChannelForActiveParent(_ result: YouTubeChannelSearchResult) {
+        subscribeChannelForActiveParent(
+            channelId: result.id,
+            name: result.title,
+            handleOrUrl: result.handleOrUrl,
+            avatarURL: result.avatarURL,
+            category: result.suggestedCategory
+        )
+    }
+
+    func subscribeChannelForActiveParent(
+        channelId: String,
+        name: String,
+        handleOrUrl: String = "",
+        avatarURL: String? = nil,
+        category: LearningCategory = .world
+    ) {
+        guard isActiveProfileParent else { return }
+        let cleanID = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard YouTubeValidator.isValidChannelID(cleanID) else {
+            showToast(language == .vi ? "Không tìm thấy mã kênh hợp lệ để đăng ký." : "Invalid YouTube channel ID.", isError: true)
+            return
+        }
+        let parentId = activeChild.id
+        let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanID : name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let idx = channels.firstIndex(where: { $0.id == cleanID }) {
+            // If channel was restricted to other profiles, add this parentId without leaking to kids!
+            if !channels[idx].allowedChildIDs.isEmpty && !channels[idx].allowedChildIDs.contains(parentId) {
+                channels[idx].allowedChildIDs.append(parentId)
+            }
+            if let avatarURL = avatarURL, channels[idx].avatarURL == nil {
+                channels[idx].avatarURL = avatarURL
+            }
+            saveToDisk()
+            syncSingleChannel(channels[idx])
+            showToast(language == .vi ? "Đã đăng ký kênh \(finalName)!" : "Subscribed to \(finalName)!", isError: false)
+            return
+        }
+
+        // Scoped STRICTLY to this Parent Profile (`allowedChildIDs: [parentId]`) so adult/general channels NEVER leak to kids!
+        let newCh = ManagedChannel(
+            id: cleanID,
+            name: finalName,
+            handleOrUrl: handleOrUrl.isEmpty ? "https://www.youtube.com/channel/\(cleanID)" : handleOrUrl,
+            category: category,
+            avatarColorHex: category.defaultColorHex,
+            avatarURL: avatarURL,
+            ageRange: "18+",
+            status: .approved,
+            moderationMode: .modeAAuto,
+            allowedChildIDs: [parentId],
+            lastSyncedAt: nil
+        )
+        channels.insert(newCh, at: 0)
+        saveToDisk()
+        syncSingleChannel(newCh)
+        showToast(language == .vi ? "Đã đăng ký kênh \(finalName)!" : "Subscribed to \(finalName)!", isError: false)
+    }
+
+    func unsubscribeChannelForActiveParent(_ channelId: String) {
+        guard isActiveProfileParent,
+              let idx = channels.firstIndex(where: { $0.id == channelId }) else { return }
+        let parentId = activeChild.id
+        let chName = channels[idx].name
+
+        if channels[idx].allowedChildIDs == [parentId] {
+            // Exclusively subscribed by this Parent Profile -> remove cleanly without affecting Kids channels!
+            channels.remove(at: idx)
+            videos.removeAll { $0.channelId == channelId }
+            if selectedChannelId == channelId { selectedChannelId = nil; selectedPlaylistId = nil }
+        } else if channels[idx].allowedChildIDs.isEmpty {
+            // Shared Kids channel -> keep it for all Kids profiles, hide from this Parent Profile only!
+            let kidIDs = children.filter { $0.id != parentId }.map { $0.id }
+            if kidIDs.isEmpty {
+                channels.remove(at: idx)
+                videos.removeAll { $0.channelId == channelId }
+            } else {
+                channels[idx].allowedChildIDs = kidIDs
+            }
+            if selectedChannelId == channelId { selectedChannelId = nil; selectedPlaylistId = nil }
+        } else {
+            channels[idx].allowedChildIDs.removeAll { $0 == parentId }
+            if channels[idx].allowedChildIDs.isEmpty {
+                channels.remove(at: idx)
+                videos.removeAll { $0.channelId == channelId }
+            }
+            if selectedChannelId == channelId { selectedChannelId = nil; selectedPlaylistId = nil }
+        }
+        saveToDisk()
+        showToast(language == .vi ? "Đã hủy đăng ký \(chName)." : "Unsubscribed from \(chName).", isError: false)
+    }
+
+    func resolveVideoForHistoryEntry(_ entry: WatchHistoryEntry) -> ManagedVideo {
+        if let found = cachedApprovedVideosById[entry.videoId] {
+            return found
+        }
+        return ManagedVideo(
+            id: entry.videoId,
+            channelId: "hist_\(entry.videoId)",
+            channelName: entry.channelName,
+            title: entry.videoTitle,
+            descriptionSnippet: nil,
+            categories: [entry.category],
+            durationText: "HD",
+            publishedText: KidsTubeStore.todayStamp(),
+            status: .approved,
+            isShort: false,
+            playlistId: nil,
+            isManualAdded: false
+        )
+    }
+
 
     func pullToRefreshFeed() {
         Task {
@@ -1021,6 +1246,10 @@ final class KidsTubeStore: ObservableObject {
     private func tickScreenTime() {
         guard isAppActive else { return }
         refreshDailyCountersIfNeeded()
+        if activeChild.isParent {
+            if isTimeLimitLocked { isTimeLimitLocked = false }
+            return
+        }
         if let playing = activeVideo,
            PersistentYouTubePlayerEngine.shared.isPlaying,
            let idx = children.firstIndex(where: { $0.id == activeChild.id }) {
@@ -1041,6 +1270,11 @@ final class KidsTubeStore: ObservableObject {
 
     func evaluateScreenTimeLock() {
         let child = activeChild
+        if child.isParent {
+            if isTimeLimitLocked { isTimeLimitLocked = false }
+            if !timeLockReason.isEmpty { timeLockReason = "" }
+            return
+        }
         var nextLocked = false
         var nextReason = ""
 
@@ -1100,7 +1334,14 @@ final class KidsTubeStore: ObservableObject {
 
     // MARK: - Parent Channel, Video & Profile Management
 
-    func addChildProfile(nickname: String, avatarSymbol: String, avatarHex: String, ageBand: String, dailyLimitMinutes: Int) {
+    func addChildProfile(
+        nickname: String,
+        avatarSymbol: String,
+        avatarHex: String,
+        ageBand: String,
+        dailyLimitMinutes: Int = ChildProfile.defaultChildDailyLimitMinutes,
+        isParentProfile: Bool = false
+    ) {
         let clean = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         let profile = ChildProfile(
@@ -1108,8 +1349,8 @@ final class KidsTubeStore: ObservableObject {
             nickname: clean,
             avatarSymbol: avatarSymbol,
             avatarColorHex: avatarHex,
-            ageBand: ageBand,
-            dailyLimitMinutes: max(5, dailyLimitMinutes),
+            ageBand: isParentProfile ? "18+" : ageBand,
+            dailyLimitMinutes: isParentProfile ? 1440 : max(5, dailyLimitMinutes),
             allowedStartHour: 7,
             allowedEndHour: 21,
             enforceTimeWindow: false,
@@ -1117,12 +1358,16 @@ final class KidsTubeStore: ObservableObject {
             watchedSecondsToday: 0,
             watchedDateStamp: KidsTubeStore.todayStamp(),
             lastTimeResetAt: nil,
-            favoriteVideoIDs: []
+            favoriteVideoIDs: [],
+            isParentProfile: isParentProfile
         )
         children.append(profile)
         activeChildId = profile.id
         saveToDisk()
-        showToast(language == .vi ? "Đã tạo hồ sơ cho \(clean)" : "Created profile for \(clean)", isError: false)
+        let toast = isParentProfile
+            ? (language == .vi ? "Đã tạo Hồ sơ Phụ huynh: \(clean) (không giới hạn)" : "Created Parent Profile: \(clean) (unlimited)")
+            : (language == .vi ? "Đã tạo hồ sơ cho \(clean) (3 tiếng/ngày)" : "Created profile for \(clean) (3h/day)")
+        showToast(toast, isError: false)
     }
 
     func updateChild(_ updated: ChildProfile) {
@@ -2110,7 +2355,18 @@ final class KidsTubeStore: ObservableObject {
     // MARK: - Persistence
 
     private func applyPayload(_ payload: FamilyBackupPayload) {
-        self.children = payload.children
+        // One-time migration from v3 -> v4: raise child daily limit to 3 hours/day (180 min)
+        if payload.version < 4 {
+            self.children = payload.children.map { child in
+                var updated = child
+                if !updated.isParent && updated.dailyLimitMinutes < ChildProfile.defaultChildDailyLimitMinutes {
+                    updated.dailyLimitMinutes = ChildProfile.defaultChildDailyLimitMinutes
+                }
+                return updated
+            }
+        } else {
+            self.children = payload.children
+        }
         self.activeChildId = payload.activeChildId
         self.channels = payload.channels
         self.videos = payload.videos
@@ -2162,7 +2418,7 @@ final class KidsTubeStore: ObservableObject {
             avatarSymbol: "chibi:ProfileChibiBap",
             avatarColorHex: "FF6B35",
             ageBand: "6-8",
-            dailyLimitMinutes: 45,
+            dailyLimitMinutes: ChildProfile.defaultChildDailyLimitMinutes,
             allowedStartHour: 7,
             allowedEndHour: 21,
             enforceTimeWindow: false,
@@ -2178,7 +2434,7 @@ final class KidsTubeStore: ObservableObject {
             avatarSymbol: "chibi:ProfileChibiBo",
             avatarColorHex: "2563EB",
             ageBand: "3-5",
-            dailyLimitMinutes: 45,
+            dailyLimitMinutes: ChildProfile.defaultChildDailyLimitMinutes,
             allowedStartHour: 7,
             allowedEndHour: 21,
             enforceTimeWindow: false,
@@ -2217,7 +2473,7 @@ final class KidsTubeStore: ObservableObject {
         let histSlice = historyLimit.map { Array(history.prefix($0)) } ?? history
         let pinCreds = ParentalSecurityVault.exportSyncedPINCredentials()
         return FamilyBackupPayload(
-            version: 3,
+            version: 4,
             children: children,
             activeChildId: activeChildId,
             channels: channels,

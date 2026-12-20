@@ -51,6 +51,7 @@ struct KidsTubeRootView: View {
 
     @State private var showParentGate = false
     @State private var showParentDashboard = false
+    @State private var pendingParentProfileSwitchId: String? = nil
     @State private var showSearchBar = false
     @State private var showChildSwitcher = false
     @State private var showThemePicker = false
@@ -196,25 +197,45 @@ struct KidsTubeRootView: View {
         }
         .preferredColorScheme(store.themeMode.colorScheme)
         .onChange(of: store.searchQuery) { query in
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.selectedTab != .home {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && store.selectedTab != .home && store.selectedTab != .channels {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     store.selectedTab = .home
                     store.selectedChannelId = nil
                     store.selectedPlaylistId = nil
                 }
             }
+            if store.isActiveProfileParent {
+                store.triggerParentLiveSearch(immediate: false)
+            }
         }
         .sheet(isPresented: $showParentGate) {
             ParentAuthGateSheet(store: store) {
                 showParentGate = false
-                showParentDashboard = true
+                if let targetParentId = pendingParentProfileSwitchId {
+                    pendingParentProfileSwitchId = nil
+                    store.switchActiveChild(targetParentId)
+                } else {
+                    showParentDashboard = true
+                }
+            }
+        }
+        .onChange(of: showParentGate) { isOpen in
+            if !isOpen {
+                pendingParentProfileSwitchId = nil
             }
         }
         .sheet(isPresented: $showParentDashboard) {
             ParentDashboardSheet(store: store)
         }
         .sheet(isPresented: $showChildSwitcher) {
-            ChildProfileSwitcherSheet(store: store)
+            ChildProfileSwitcherSheet(store: store) { targetParentId in
+                showChildSwitcher = false
+                pendingParentProfileSwitchId = targetParentId
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                    showParentGate = true
+                }
+            }
         }
         .sheet(isPresented: $showThemePicker) {
             FestiveThemePickerSheet(store: store)
@@ -359,10 +380,14 @@ struct KidsTubeRootView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         HStack(spacing: 4) {
-                            Image(systemName: "clock.fill")
-                                .font(.system(size: 10))
-                            Text("\(max(0, store.remainingSecondsToday / 60))p")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                            Image(systemName: store.isActiveProfileParent ? "infinity" : "clock.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(
+                                store.isActiveProfileParent
+                                    ? (store.language == .vi ? "Phụ huynh" : "Parent")
+                                    : formatLimitShort(max(0, store.remainingSecondsToday / 60))
+                            )
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
                         }
                         .foregroundStyle(readableAccent)
                     }
@@ -393,7 +418,7 @@ struct KidsTubeRootView: View {
                             Image(systemName: tab.iconName)
                                 .font(.system(size: 16, weight: .bold))
                                 .frame(width: 24)
-                            Text(tab.title(lang: store.language))
+                            Text(tab.title(lang: store.language, isParent: store.isActiveProfileParent))
                                 .font(.system(.subheadline, design: .rounded).weight(active ? .bold : .semibold))
                             Spacer()
                         }
@@ -569,12 +594,18 @@ struct KidsTubeRootView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField(
-                        store.language == .vi ? "Tìm video..." : "Search...",
+                        store.isActiveProfileParent
+                            ? (store.language == .vi ? "Tìm mọi video & kênh YouTube..." : "Search all YouTube videos & channels...")
+                            : (store.language == .vi ? "Tìm video..." : "Search..."),
                         text: $store.searchQuery
                     )
                     .font(.system(.subheadline, design: .rounded))
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        if store.isActiveProfileParent { store.triggerParentLiveSearch(immediate: true) }
+                    }
 
                     if !store.searchQuery.isEmpty {
                         Button { store.searchQuery = "" } label: {
@@ -706,12 +737,18 @@ struct KidsTubeRootView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
             TextField(
-                store.language == .vi ? "Tìm video..." : "Search videos...",
+                store.isActiveProfileParent
+                    ? (store.language == .vi ? "Tìm mọi video & kênh YouTube..." : "Search all YouTube videos & channels...")
+                    : (store.language == .vi ? "Tìm video..." : "Search videos..."),
                 text: $store.searchQuery
             )
             .font(.system(.subheadline, design: .rounded))
             .textInputAutocapitalization(.never)
             .disableAutocorrection(true)
+            .submitLabel(.search)
+            .onSubmit {
+                if store.isActiveProfileParent { store.triggerParentLiveSearch(immediate: true) }
+            }
 
             if !store.searchQuery.isEmpty {
                 Button { store.searchQuery = "" } label: {
@@ -741,7 +778,7 @@ struct KidsTubeRootView: View {
                         HStack(spacing: 5) {
                             Image(systemName: tab.iconName)
                                 .font(.system(size: 12, weight: .bold))
-                            Text(tab.title(lang: store.language))
+                            Text(tab.title(lang: store.language, isParent: store.isActiveProfileParent))
                                 .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .lineLimit(1)
                         }
@@ -938,6 +975,49 @@ struct KidsTubeRootView: View {
                     }
                 }
 
+                // Parent Profile Unrestricted YouTube Mode Banner & Quick Search Box
+                if store.isActiveProfileParent && !usePadSplit && !showSearchBar {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(readableAccent)
+                        TextField(
+                            store.language == .vi ? "Tìm tự do mọi video & kênh YouTube..." : "Search any YouTube video or channel...",
+                            text: $store.searchQuery
+                        )
+                        .font(.system(.subheadline, design: .rounded))
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                        .submitLabel(.search)
+                        .onSubmit { store.triggerParentLiveSearch(immediate: true) }
+
+                        if store.isSearchingYouTubeLive {
+                            ThemedLoadingIndicator(theme: store.festiveTheme, size: 18)
+                        } else if !store.searchQuery.isEmpty {
+                            Button {
+                                store.searchQuery = ""
+                                store.clearParentLiveSearch()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(Color(uiColor: .systemBackground).opacity(0.95))
+                    .overlay(
+                        Capsule().stroke(readableAccent.opacity(0.35), lineWidth: 1.1)
+                    )
+                    .clipShape(Capsule())
+                    .padding(.horizontal, 14)
+                }
+
+                // Parent Profile LIVE YouTube Search Results (Channels with 1-tap Subscribe + Unlimited Videos)
+                if store.isActiveProfileParent && !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parentLiveYouTubeResultsSection(cols: cols, bottomInset: bottomInset)
+                } else {
                 // Main Video Grid
                 let items = store.filteredKidsVideos
                 if items.isEmpty {
@@ -969,6 +1049,7 @@ struct KidsTubeRootView: View {
                     .padding(.top, hasCornerArt ? 8 : 2)
                     .padding(.bottom, bottomInset)
                 }
+                }
             }
         }
         .coordinateSpace(name: "kidsScrollSpace")
@@ -976,6 +1057,120 @@ struct KidsTubeRootView: View {
             homeDisplayLimit = 48
             await store.pullToRefreshFeedAsync()
         })
+    }
+
+    @ViewBuilder
+    private func parentLiveYouTubeResultsSection(cols: [GridItem], bottomInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if store.isSearchingYouTubeLive && store.parentLiveVideos.isEmpty && store.parentLiveChannels.isEmpty {
+                VStack(spacing: 10) {
+                    ThemedLoadingIndicator(theme: store.festiveTheme, size: 38, showBackdrop: true, label: store.language == .vi ? "Đang tìm trên YouTube..." : "Searching YouTube...")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 36)
+            } else if let err = store.parentLiveSearchError, store.parentLiveVideos.isEmpty && store.parentLiveChannels.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text(err)
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 36)
+            } else {
+                // 1. Matching YouTube Channels with 1-tap Subscribe / Unsubscribe
+                if !store.parentLiveChannels.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(readableAccent)
+                            Text(store.language == .vi ? "Kênh YouTube" : "YouTube Channels")
+                                .font(.system(.footnote, design: .rounded).weight(.heavy))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+
+                        VStack(spacing: 8) {
+                            ForEach(store.parentLiveChannels) { chRes in
+                                let subscribed = store.isChannelSubscribedByActiveParent(chRes.id)
+                                HStack(spacing: 10) {
+                                    ChannelAvatarView(
+                                        name: chRes.title,
+                                        colorHex: chRes.suggestedCategory.defaultColorHex,
+                                        avatarURLString: chRes.avatarURL,
+                                        size: 42
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(chRes.title)
+                                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                            .lineLimit(1)
+                                        Text(chRes.subscriberText)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 6)
+                                    Button {
+                                        HapticFeedback.selectionChanged()
+                                        if subscribed {
+                                            store.unsubscribeChannelForActiveParent(chRes.id)
+                                        } else {
+                                            store.subscribeChannelForActiveParent(chRes)
+                                        }
+                                    } label: {
+                                        Text(
+                                            subscribed
+                                                ? (store.language == .vi ? "Đã đăng ký" : "Subscribed")
+                                                : (store.language == .vi ? "Đăng ký" : "Subscribe")
+                                        )
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 7)
+                                        .background(subscribed ? Color(uiColor: .secondarySystemFill) : activeAccent)
+                                        .foregroundStyle(subscribed ? .primary : .white)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(TactileControlButtonStyle())
+                                }
+                                .padding(10)
+                                .background(Color(uiColor: .systemBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.04), radius: 5, y: 2)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                }
+
+                // 2. Unlimited Live YouTube Video Results
+                if !store.parentLiveVideos.isEmpty {
+                    let hasCornerArt = store.festiveTheme != .classic && store.frameCharactersEnabled
+                    LazyVGrid(columns: cols, alignment: .center, spacing: hasCornerArt ? 22 : 14) {
+                        ForEach(store.parentLiveVideos) { vid in
+                            KidsVideoCard(
+                                video: vid,
+                                channelColor: store.channelColor(for: vid.channelId),
+                                channelAvatarURL: store.channelAvatarURL(for: vid.channelId),
+                                theme: store.festiveTheme,
+                                showFrameCharacters: store.frameCharactersEnabled,
+                                isFavorite: store.isFavorite(vid.id),
+                                language: store.language,
+                                onToggleFav: { store.toggleFavorite(vid) },
+                                onTap: { store.playVideo(vid) }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, hasCornerArt ? 16 : 14)
+                    .padding(.bottom, bottomInset)
+                } else if store.parentLiveChannels.isEmpty {
+                    emptySearchOrFeedView
+                }
+            }
+        }
     }
 
     // MARK: - Tab 2: Visual Learning Categories Grid
@@ -1050,6 +1245,94 @@ struct KidsTubeRootView: View {
                 ScrollOffsetAnchor()
                 pullToRefreshHeader
 
+                if store.isActiveProfileParent {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(readableAccent)
+                            TextField(
+                                store.language == .vi ? "Tìm kênh YouTube để đăng ký tự do..." : "Search YouTube channels to subscribe...",
+                                text: $store.searchQuery
+                            )
+                            .font(.system(.subheadline, design: .rounded))
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                            .submitLabel(.search)
+                            .onSubmit { store.triggerParentLiveSearch(immediate: true) }
+
+                            if store.isSearchingYouTubeLive {
+                                ThemedLoadingIndicator(theme: store.festiveTheme, size: 18)
+                            } else if !store.searchQuery.isEmpty {
+                                Button {
+                                    store.searchQuery = ""
+                                    store.clearParentLiveSearch()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
+                        .background(Color(uiColor: .systemBackground))
+                        .clipShape(Capsule())
+
+                        if !store.parentLiveChannels.isEmpty {
+                            VStack(spacing: 8) {
+                                ForEach(store.parentLiveChannels) { chRes in
+                                    let subscribed = store.isChannelSubscribedByActiveParent(chRes.id)
+                                    HStack(spacing: 10) {
+                                        ChannelAvatarView(
+                                            name: chRes.title,
+                                            colorHex: chRes.suggestedCategory.defaultColorHex,
+                                            avatarURLString: chRes.avatarURL,
+                                            size: 40
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(chRes.title)
+                                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                                .lineLimit(1)
+                                            Text(chRes.subscriberText)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 6)
+                                        Button {
+                                            HapticFeedback.selectionChanged()
+                                            if subscribed {
+                                                store.unsubscribeChannelForActiveParent(chRes.id)
+                                            } else {
+                                                store.subscribeChannelForActiveParent(chRes)
+                                            }
+                                        } label: {
+                                            Text(
+                                                subscribed
+                                                    ? (store.language == .vi ? "Đã đăng ký" : "Subscribed")
+                                                    : (store.language == .vi ? "Đăng ký" : "Subscribe")
+                                            )
+                                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 7)
+                                            .background(subscribed ? Color(uiColor: .secondarySystemFill) : activeAccent)
+                                            .foregroundStyle(subscribed ? .primary : .white)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(TactileControlButtonStyle())
+                                    }
+                                    .padding(10)
+                                    .background(Color(uiColor: .systemBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                }
+
                 if store.approvedChannelsForActiveChild.isEmpty {
                     emptySearchOrFeedView
                 } else {
@@ -1090,6 +1373,22 @@ struct KidsTubeRootView: View {
                                     .background(ch.category.accentColor.opacity(0.12))
                                     .foregroundStyle(.primary)
                                     .clipShape(Capsule())
+
+                                    if store.isActiveProfileParent {
+                                        Button {
+                                            HapticFeedback.selectionChanged()
+                                            store.unsubscribeChannelForActiveParent(ch.id)
+                                        } label: {
+                                            Text(store.language == .vi ? "Hủy đăng ký" : "Unsubscribe")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 4)
+                                                .background(Color(uiColor: .secondarySystemFill))
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(TactileControlButtonStyle())
+                                    }
                                 }
                                 .padding(14)
                                 .frame(maxWidth: .infinity)
@@ -1196,7 +1495,7 @@ struct KidsTubeRootView: View {
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(entries) { entry in
-                            if let vid = videoMap[entry.videoId] {
+                            if let vid = (videoMap[entry.videoId] ?? (store.isActiveProfileParent ? store.resolveVideoForHistoryEntry(entry) : nil)) {
                                 Button {
                                     store.playVideo(vid)
                                 } label: {
@@ -1276,7 +1575,7 @@ struct KidsTubeRootView: View {
                                 .symbolRenderingMode(.monochrome)
                                 .font(.system(size: active ? 19 : 18, weight: active ? .bold : .semibold))
                                 .scaleEffect(active && navIsDragging ? 1.07 : 1.0)
-                            Text(tab.title(lang: store.language))
+                            Text(tab.title(lang: store.language, isParent: store.isActiveProfileParent))
                                 .font(.system(size: 9.5, weight: active ? .bold : .semibold, design: .rounded))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
@@ -1425,6 +1724,15 @@ struct KidsTubeRootView: View {
         let m = totalSeconds / 60
         let s = totalSeconds % 60
         return String(format: "%d:%02d", m, s)
+    }
+
+    private func formatLimitShort(_ minutes: Int) -> String {
+        if minutes >= 60 {
+            let h = minutes / 60
+            let rem = minutes % 60
+            return rem == 0 ? "\(h)h" : "\(h)h\(rem)p"
+        }
+        return "\(minutes)p"
     }
 }
 
@@ -1663,22 +1971,11 @@ private struct KidsVideoCard: View {
 
 // MARK: - Child Switcher & Time's Up Screen
 
-private enum ChildProfileEditorRoute: Identifiable {
-    case add
-    case edit(ChildProfile)
-
-    var id: String {
-        switch self {
-        case .add: return "add_new_child"
-        case .edit(let child): return "edit_\(child.id)"
-        }
-    }
-}
-
 private struct ChildProfileSwitcherSheet: View {
     @ObservedObject var store: KidsTubeStore
+    let onRequestParentSwitch: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var editorRoute: ChildProfileEditorRoute? = nil
+    @State private var editingChild: ChildProfile? = nil
 
     var body: some View {
         NavigationView {
@@ -1690,25 +1987,55 @@ private struct ChildProfileSwitcherSheet: View {
                             ZStack(alignment: .topTrailing) {
                                 Button {
                                     HapticFeedback.selectionChanged()
-                                    store.switchActiveChild(child.id)
-                                    dismiss()
+                                    if child.isParent && !store.isActiveProfileParent {
+                                        // Require PIN / Face ID before entering unrestricted Parent Profile
+                                        onRequestParentSwitch(child.id)
+                                    } else {
+                                        store.switchActiveChild(child.id)
+                                        dismiss()
+                                    }
                                 } label: {
                                     VStack(spacing: 10) {
-                                        ChildAvatarBadge(child: child, size: 68)
-                                            .shadow(color: ColorHex.color(from: child.avatarColorHex).opacity(0.28), radius: 6, y: 3)
+                                        ZStack(alignment: .bottomTrailing) {
+                                            ChildAvatarBadge(child: child, size: 68)
+                                                .shadow(color: ColorHex.color(from: child.avatarColorHex).opacity(0.28), radius: 6, y: 3)
+
+                                            if child.isParent {
+                                                Image(systemName: "lock.shield.fill")
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 24, height: 24)
+                                                    .background(BrandPalette.blue)
+                                                    .overlay(Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2))
+                                                    .clipShape(Circle())
+                                            }
+                                        }
 
                                         Text(child.nickname)
                                             .font(.system(.headline, design: .rounded).weight(.bold))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
 
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "clock.fill")
-                                                .font(.caption2)
-                                            Text("\(child.dailyLimitMinutes)p")
-                                                .font(.caption.weight(.bold))
+                                        if child.isParent {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "infinity")
+                                                    .font(.caption2.weight(.bold))
+                                                Text(store.language == .vi ? "Phụ huynh" : "Parent")
+                                                    .font(.caption.weight(.bold))
+                                            }
+                                            .foregroundStyle(BrandPalette.blue)
+                                        } else {
+                                            let hrs = child.dailyLimitMinutes / 60
+                                            let rem = child.dailyLimitMinutes % 60
+                                            let limitLabel = hrs > 0 ? (rem == 0 ? "\(hrs)h/ngày" : "\(hrs)h\(rem)p") : "\(child.dailyLimitMinutes)p"
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "clock.fill")
+                                                    .font(.caption2)
+                                                Text(store.language == .vi ? limitLabel : "\(child.dailyLimitMinutes)m")
+                                                    .font(.caption.weight(.bold))
+                                            }
+                                            .foregroundStyle(.secondary)
                                         }
-                                        .foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 18)
@@ -1716,74 +2043,37 @@ private struct ChildProfileSwitcherSheet: View {
                                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                            .stroke(selected ? store.festiveTheme.accentColor : Color.clear, lineWidth: 2.5)
+                                            .stroke(selected ? (child.isParent ? BrandPalette.blue : store.festiveTheme.accentColor) : Color.clear, lineWidth: 2.5)
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 }
                                 .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
 
-                                // Quick Edit Avatar / Name Button (Freely Accessible Outside Parent Mode)
-                                Button {
-                                    HapticFeedback.selectionChanged()
-                                    editorRoute = .edit(child)
-                                } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 28, height: 28)
-                                        .background(store.festiveTheme.accentColor)
-                                        .clipShape(Circle())
-                                        .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1)
+                                // Allow quick avatar/name edit on child profiles (parent profiles edited inside Parent Settings)
+                                if !child.isParent || store.isActiveProfileParent {
+                                    Button {
+                                        HapticFeedback.selectionChanged()
+                                        editingChild = child
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 28, height: 28)
+                                            .background(child.isParent ? BrandPalette.blue : store.festiveTheme.accentColor)
+                                            .clipShape(Circle())
+                                            .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1)
+                                    }
+                                    .buttonStyle(TactileControlButtonStyle())
+                                    .padding(9)
                                 }
-                                .buttonStyle(TactileControlButtonStyle())
-                                .padding(9)
                             }
                         }
-
-                        // Quick "+ Thêm bé" Card (Freely Add New Profile Outside Parent Mode)
-                        Button {
-                            HapticFeedback.selectionChanged()
-                            editorRoute = .add
-                        } label: {
-                            VStack(spacing: 10) {
-                                ZStack {
-                                    Circle()
-                                        .fill(store.festiveTheme.accentColor.opacity(0.14))
-                                        .frame(width: 68, height: 68)
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 26, weight: .black))
-                                        .foregroundStyle(store.festiveTheme.accentColor)
-                                }
-
-                                Text(store.language == .vi ? "Thêm bé" : "Add Kid")
-                                    .font(.system(.headline, design: .rounded).weight(.bold))
-                                    .foregroundStyle(store.festiveTheme.accentColor)
-                                    .lineLimit(1)
-
-                                Text(store.language == .vi ? "Tạo hồ sơ mới" : "New profile")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
-                            .padding(.horizontal, 8)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .stroke(
-                                        store.festiveTheme.accentColor.opacity(0.42),
-                                        style: StrokeStyle(lineWidth: 1.8, dash: [6, 5])
-                                    )
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        }
-                        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
                     }
 
                     Text(
                         store.language == .vi
-                            ? "Chạm bút chì để đổi ảnh Chibi, ảnh Thư viện hoặc tên bé — chạm Thêm bé để tạo hồ sơ mới."
-                            : "Tap the pencil icon to edit a profile or tap Add Kid to create a new one."
+                            ? "Để thêm hồ sơ Trẻ em hoặc Hồ sơ Phụ huynh mới, hãy mở Chế độ Phụ huynh → Hồ sơ."
+                            : "To add a new Kid or Parent profile, open Parent Mode → Profiles."
                     )
                     .font(.system(.caption, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -1793,20 +2083,15 @@ private struct ChildProfileSwitcherSheet: View {
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(store.language == .vi ? "Chọn bé" : "Profiles")
+            .navigationTitle(store.language == .vi ? "Chọn hồ sơ" : "Profiles")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(store.language == .vi ? "Đóng" : "Close") { dismiss() }
                 }
             }
-            .sheet(item: $editorRoute) { route in
-                switch route {
-                case .add:
-                    ChildProfileEditorSheet(store: store, child: nil)
-                case .edit(let target):
-                    ChildProfileEditorSheet(store: store, child: target)
-                }
+            .sheet(item: $editingChild) { target in
+                ChildProfileEditorSheet(store: store, child: target)
             }
         }
         .navigationViewStyle(.stack)
@@ -1869,6 +2154,7 @@ struct ChildProfileEditorSheet: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .frame(maxWidth: 260)
 
+                        if child?.isParent != true {
                         HStack(spacing: 8) {
                             ForEach(["3-5", "6-8", "9-12"], id: \.self) { band in
                                 let active = selectedAgeBand == band
@@ -1886,6 +2172,7 @@ struct ChildProfileEditorSheet: View {
                                 }
                                 .buttonStyle(TactileControlButtonStyle())
                             }
+                        }
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -2086,7 +2373,7 @@ struct ChildProfileEditorSheet: View {
                 avatarSymbol: selectedSymbol,
                 avatarHex: selectedHex,
                 ageBand: selectedAgeBand,
-                dailyLimitMinutes: 45
+                dailyLimitMinutes: ChildProfile.defaultChildDailyLimitMinutes
             )
             HapticFeedback.selectionChanged()
         }
