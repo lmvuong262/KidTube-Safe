@@ -860,6 +860,7 @@ final class KidsTubeStore: ObservableObject {
     func closePlayer() {
         stopActivePlayback()
         unsavedWatchTickCounter = 0
+        rebuildDerivedCache()
         flushSaveNow()
     }
 
@@ -975,7 +976,9 @@ final class KidsTubeStore: ObservableObject {
         if let idx = history.firstIndex(where: { $0.id == histKey }) {
             history[idx].lastPositionSeconds = completed ? 0 : max(0, positionSeconds)
             history[idx].lastWatchedAt = Date()
-            rebuildDerivedCache()
+            if completed {
+                rebuildDerivedCache()
+            }
         }
     }
 

@@ -241,6 +241,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     private var isPlayerReady: Bool = false
     private var currentVideoID: String = ""
     private var activePlaySeq: Int = 0
+    private var didFallbackBootForCurrentSeq: Bool = false
     private var warmedSeedVideoID: String = ""
     private var pendingPlayRequest: (videoId: String, startSeconds: Int)? = nil
     private var isPlaybackActive: Bool = false
@@ -329,6 +330,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         }
 
         activePlaySeq += 1
+        didFallbackBootForCurrentSeq = false
         let reqSeq = activePlaySeq
 
         if isPlayerReady {
@@ -731,8 +733,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             var usedMutedFallback = false;
             var shouldAutoplayOnReady = \(autoplay ? "true" : "false");
             var targetVideoId = '\(videoId)';
+            var pendingStartSeconds = \(safeStart);
             var playRequestSeq = \(activePlaySeq);
             var switchGuardUntil = 0;
+            var switchAttempts = 0;
+            var appliedPrefsVideoId = '';
             var lastReportedSec = -1;
             var lastReportedState = -99;
             var bufferingStreak = 0;
@@ -821,6 +826,27 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             function attemptPlay(allowMutedFallback) {
               if (!player || hasStartedPlaying) return;
+
+              // CRITICAL GUARD: Never call playVideo() while YouTube is still holding the PREVIOUS video!
+              var loadedId = getLoadedVideoId();
+              if (targetVideoId && loadedId && loadedId !== targetVideoId) {
+                switchAttempts++;
+                if (switchAttempts >= 3) {
+                  clearRetryTimers();
+                  postMsg({ type: 'switchMismatch', videoId: targetVideoId });
+                  return;
+                }
+                try {
+                  if (typeof player.loadVideoById === 'function') {
+                    player.loadVideoById({ videoId: targetVideoId, startSeconds: pendingStartSeconds || 0 });
+                  }
+                } catch (e) {}
+                return;
+              }
+              if (!isTargetVideoActive()) {
+                return;
+              }
+
               var state = -1;
               try {
                 if (typeof player.getPlayerState === 'function') {
@@ -828,7 +854,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 }
               } catch (e) {}
 
-              if (state === 1 && isTargetVideoActive()) {
+              if (state === 1) {
                 hasStartedPlaying = true;
                 clearRetryTimers();
                 var mutedNow = false;
@@ -838,7 +864,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 postMsg({ type: 'playing', muted: mutedNow, duration: dNow, videoId: targetVideoId });
                 return;
               }
-              if (state === 3 && isTargetVideoActive()) {
+              if (state === 3) {
                 postMsg({ type: 'buffering', videoId: targetVideoId });
                 return;
               }
@@ -867,9 +893,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } else {
                 retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0));
               }
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 180));
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 480));
-              retryTimers.push(setTimeout(function() { attemptPlay(true); }, d0 + 900));
+              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 260));
+              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 680));
+              retryTimers.push(setTimeout(function() { attemptPlay(true); }, d0 + 1250));
             }
 
             window.bapBoKickAutoplay = function(vid, seq) {
@@ -883,9 +909,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             window.bapBoStartCued = function(vid, seq) {
               if (vid) targetVideoId = vid;
+              pendingStartSeconds = 0;
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               switchGuardUntil = 0;
+              switchAttempts = 0;
+              appliedPrefsVideoId = '';
               bufferingStreak = 0;
               stallRecoveryUsed = false;
               lastReportedSec = -1;
@@ -898,9 +927,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             window.bapBoLoadVideo = function(vid, startSec, seq) {
               targetVideoId = vid;
+              pendingStartSeconds = startSec || 0;
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               switchGuardUntil = Date.now() + 450;
+              switchAttempts = 0;
+              appliedPrefsVideoId = '';
               bufferingStreak = 0;
               stallRecoveryUsed = false;
               lastReportedSec = -1;
@@ -914,9 +946,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   if (typeof player.unMute === 'function') player.unMute();
                   if (typeof player.setVolume === 'function') player.setVolume(100);
                 } catch (e) {}
-                player.loadVideoById({ videoId: vid, startSeconds: startSec || 0 });
+                player.loadVideoById({ videoId: vid, startSeconds: pendingStartSeconds });
                 startProgressPolling();
-                scheduleFastAutoplayWatchdog(260);
+                scheduleFastAutoplayWatchdog(360);
               }
             };
 
@@ -941,6 +973,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             window.bapBoStop = function() {
               shouldAutoplayOnReady = false;
               hasStartedPlaying = false;
+              targetVideoId = '';
+              appliedPrefsVideoId = '';
               clearRetryTimers();
               stopProgressPolling();
               if (!player) return;
@@ -1176,16 +1210,28 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   },
                   onStateChange: function(e) {
                     if (!isTargetVideoActive()) {
-                      // Ignore stale state events belonging to the previous video during switch!
+                      // If the PREVIOUS video somehow started playing during a switch, re-command loadVideoById immediately!
+                      var wrongId = getLoadedVideoId();
+                      if (e.data === 1 && targetVideoId && wrongId && wrongId !== targetVideoId) {
+                        try {
+                          if (typeof player.loadVideoById === 'function') {
+                            player.loadVideoById({ videoId: targetVideoId, startSeconds: pendingStartSeconds || 0 });
+                          }
+                        } catch (err) {}
+                      }
                       return;
                     }
                     if (e.data === 1) {
                       hasStartedPlaying = true;
+                      switchAttempts = 0;
                       clearRetryTimers();
                       startProgressPolling();
-                      applySavedPreferencesToPlayer(false);
-                      setTimeout(reportQualityAndCaptionsMeta, 350);
-                      setTimeout(reportQualityAndCaptionsMeta, 1400);
+                      if (appliedPrefsVideoId !== targetVideoId) {
+                        appliedPrefsVideoId = targetVideoId;
+                        applySavedPreferencesToPlayer(false);
+                        setTimeout(reportQualityAndCaptionsMeta, 350);
+                        setTimeout(reportQualityAndCaptionsMeta, 1400);
+                      }
                       var dNow = 0;
                       try { dNow = Number(player.getDuration() || 0); } catch (err) {}
                       if (usedMutedFallback) {
@@ -1232,9 +1278,16 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     private func scheduleLoadingSafetyDismiss() {
         loadingSafetyTask?.cancel()
+        let expectedSeq = activePlaySeq
         loadingSafetyTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_200_000_000)
-            guard !Task.isCancelled, let self = self else { return }
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled, let self = self, self.activePlaySeq == expectedSeq else { return }
+            if self.isStartingPlayback && !self.isPlaying && self.isPlaybackActive && !self.didFallbackBootForCurrentSeq && !self.currentVideoID.isEmpty {
+                self.didFallbackBootForCurrentSeq = true
+                self.bootEngine(videoId: self.currentVideoID, startSeconds: Int(self.timeline.currentTime), autoplay: true)
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                guard !Task.isCancelled, self.activePlaySeq == expectedSeq else { return }
+            }
             if self.isStartingPlayback {
                 withAnimation(.easeOut(duration: 0.16)) {
                     self.isStartingPlayback = false
@@ -1801,7 +1854,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                     self.scheduleDebouncedBufferingReveal()
                 }
                 let intSec = Int(currentVal)
-                if intSec > 0 && abs(intSec - self.lastSavedProgressSecond) >= 5 {
+                if intSec > 0 && abs(intSec - self.lastSavedProgressSecond) >= 10 {
                     self.lastSavedProgressSecond = intSec
                     self.onSaveProgress?(self.currentVideoID, intSec)
                 }
@@ -1847,6 +1900,11 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 self.isPlaying = false
                 self.isBuffering = false
                 self.onVideoEnded?(self.currentVideoID)
+
+            case "switchMismatch":
+                guard self.isPlaybackActive, !self.didFallbackBootForCurrentSeq, !self.currentVideoID.isEmpty else { return }
+                self.didFallbackBootForCurrentSeq = true
+                self.bootEngine(videoId: self.currentVideoID, startSeconds: Int(self.timeline.currentTime), autoplay: true)
 
             case "error":
                 guard self.isPlaybackActive else { return }
@@ -2254,33 +2312,6 @@ struct KidsPlayerOverlay: View {
                                 toggleControlsHUD()
                             }
                     }
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 18)
-                            .onChanged { value in
-                                guard !isLandscape, !isScrubbing else { return }
-                                if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) * 1.15 {
-                                    minimizeDragY = min(value.translation.height, safeH * 0.65)
-                                }
-                            }
-                            .onEnded { value in
-                                if isLandscape {
-                                    guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
-                                    if value.translation.height < -32 && !activeRelated.isEmpty {
-                                        openLandscapeDrawer()
-                                    } else if value.translation.height > 32 && showUpNextDrawer {
-                                        closeLandscapeDrawer()
-                                    }
-                                } else {
-                                    if minimizeDragY > 78 || value.predictedEndTranslation.height > 170 {
-                                        minimizeToCorner()
-                                    } else if minimizeDragY > 0 {
-                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                            minimizeDragY = 0
-                                        }
-                                    }
-                                }
-                            }
-                    )
 
                     // 100% Opaque Thumbnail Cover While Starting (Zero Ghosting / Zero Double-Exposure Bleed-Through!)
                     if engine.isStartingPlayback {
@@ -2405,6 +2436,34 @@ struct KidsPlayerOverlay: View {
                     }
                 }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 18)
+                    .onChanged { value in
+                        guard !isMinimized, !isLandscape, !isScrubbing, !showSettingsPanel, !isScreenLocked else { return }
+                        if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) * 1.15 {
+                            minimizeDragY = min(value.translation.height, safeH * 0.65)
+                        }
+                    }
+                    .onEnded { value in
+                        guard !isMinimized, !isScrubbing, !showSettingsPanel, !isScreenLocked else { return }
+                        if isLandscape {
+                            guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
+                            if value.translation.height < -32 && !activeRelated.isEmpty {
+                                openLandscapeDrawer()
+                            } else if value.translation.height > 32 && showUpNextDrawer {
+                                closeLandscapeDrawer()
+                            }
+                        } else {
+                            if minimizeDragY > 78 || value.predictedEndTranslation.height > 170 {
+                                minimizeToCorner()
+                            } else if minimizeDragY > 0 {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    minimizeDragY = 0
+                                }
+                            }
+                        }
+                    }
+            )
             .frame(width: activeWidth, height: activeHeight)
             .clipShape(RoundedRectangle(cornerRadius: activeCornerRadius, style: .continuous))
             .overlay(

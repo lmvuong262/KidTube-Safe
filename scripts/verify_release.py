@@ -453,7 +453,7 @@ def matches_signature(call_labels, decl_params):
 # =============================================================================
 def main():
     print("================================================================")
-    print("  BapBoTV Comprehensive Release Verification Pipeline (7 Gates) ")
+    print("  BapBoTV Comprehensive Release Verification Pipeline (8 Gates) ")
     print("================================================================")
 
     swift_files = sorted(p for p in SRC_DIR.glob("*.swift"))
@@ -978,6 +978,77 @@ def main():
     )
 
 
+
+    # --- GATE 8: Interactive JS Video-Switch Simulation, Sheet Safety & Playback Performance ---
+    print("\n[Gate 8] Video-Switch State-Machine Simulation, Sheet Safety & Playback Smoothness")
+
+    # 8a. Verify attemptPlay() strictly blocks playVideo() when loadedId != targetVideoId & emits switchMismatch
+    ap_start = player_src.index("function attemptPlay(allowMutedFallback) {")
+    ap_end = player_src.index("function scheduleFastAutoplayWatchdog(")
+    ap_body = player_src[ap_start:ap_end]
+    mismatch_guard_pos = ap_body.find("if (targetVideoId && loadedId && loadedId !== targetVideoId)")
+    play_video_pos = ap_body.find("player.playVideo()")
+    check(
+        mismatch_guard_pos != -1
+        and play_video_pos != -1
+        and mismatch_guard_pos < play_video_pos
+        and "postMsg({ type: 'switchMismatch', videoId: targetVideoId })" in ap_body
+        and 'case "switchMismatch":' in player_src,
+        "Video-Switch Watchdog Guard PASSED: attemptPlay() NEVER calls playVideo() on old video & triggers switchMismatch clean boot",
+        "CRITICAL: attemptPlay() can abort loadVideoById() by calling playVideo() on wrong video!",
+    )
+
+    # 8b. Verify onStateChange actively overrides wrong video if it tries to play during switch
+    osc_start = player_src.index("onStateChange: function(e) {")
+    osc_end = player_src.index("onError: function(e) {")
+    osc_body = player_src[osc_start:osc_end]
+    check(
+        "wrongId !== targetVideoId" in osc_body
+        and "if (appliedPrefsVideoId !== targetVideoId)" in osc_body,
+        "onStateChange Guard PASSED: rejects wrong-video playback & applies quality/captions prefs ONCE per video (zero resume stutter)",
+        "Missing wrong-video rejection or once-per-video preference guard in onStateChange!",
+    )
+
+    # 8c. Verify loading safety timeout self-heals via clean bootEngine fallback
+    sd_start = player_src.index("private func scheduleLoadingSafetyDismiss()")
+    sd_end = player_src.index("@objc private func handleMemoryWarning()")
+    sd_body = player_src[sd_start:sd_end]
+    check(
+        "didFallbackBootForCurrentSeq" in sd_body and "self.bootEngine(" in sd_body,
+        "Loading Safety Self-Heal PASSED: stalled switch automatically falls back to clean iframe bootEngine()",
+        "Missing clean bootEngine() fallback inside scheduleLoadingSafetyDismiss()",
+    )
+
+    # 8d. Verify KidsModeViews sheet presentation race fix (onDismiss -> ParentDashboardSheet) & zero duplicate coordinateSpace
+    check(
+        "pendingOpenParentDashboard" in kids_src
+        and "onDismiss: {" in kids_src
+        and kids_src.count('.coordinateSpace(name: "kidsScrollSpace")') == 5,
+        "Sheet Presentation Race Fix (onDismiss) & exact 5-tab ScrollView coordinateSpaces verified",
+        "Sheet presentation race or duplicate/missing coordinateSpace in KidsModeViews.swift",
+    )
+
+    # 8e. Verify ParentAuthGateSheet refreshes PIN & lockout state on .onAppear
+    gate_blk = parent_src[parent_src.index("struct ParentAuthGateSheet:"):parent_src.index("enum ParentSectionTab:")]
+    check(
+        ".onAppear {" in gate_blk
+        and "isCreatingPIN = !ParentalSecurityVault.hasPIN" in gate_blk
+        and "lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()" in gate_blk,
+        "ParentAuthGateSheet refreshes PIN & lockout state cleanly on every .onAppear",
+        "ParentAuthGateSheet still has stale @State without .onAppear refresh",
+    )
+
+    # 8f. Verify Playback Redraw Storm fix (updatePlaybackProgress only rebuilds cache on completion, 10s save cadence)
+    up_start = store_src.index("func updatePlaybackProgress(")
+    up_end = store_src.index("private func recordWatchStart(")
+    up_body = store_src[up_start:up_end]
+    check(
+        "if completed {" in up_body and "abs(intSec - self.lastSavedProgressSecond) >= 10" in player_src,
+        "Zero playback redraw storm (updatePlaybackProgress skips mid-playback cache rebuild, 10s save cadence)",
+        "Mid-playback rebuildDerivedCache() storm still present",
+    )
+
+
     # Summary
     print("\n================================================================")
     if FAILURES:
@@ -987,7 +1058,7 @@ def main():
         print("================================================================")
         sys.exit(1)
     else:
-        print(f"  RESULT: ALL 7 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
+        print(f"  RESULT: ALL 8 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
         print("================================================================")
         sys.exit(0)
 

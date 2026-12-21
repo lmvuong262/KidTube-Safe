@@ -691,7 +691,7 @@ final class FamilySyncCoordinator: ObservableObject {
         if active {
             applyConfigLifecycle()
             if config.autoSyncEnabled {
-                Task { await syncNow(pushIfNewer: true) }
+                Task { [weak self] in await self?.syncNow(pushIfNewer: true) }
             }
         } else {
             cloudPollTask?.cancel()
@@ -707,7 +707,7 @@ final class FamilySyncCoordinator: ObservableObject {
         applyConfigLifecycle()
         if config.autoSyncEnabled {
             appendLog("Cập nhật cấu hình đồng bộ (\(config.normalizedKey))")
-            Task { await syncNow(pushIfNewer: true) }
+            Task { [weak self] in await self?.syncNow(pushIfNewer: true) }
         } else {
             appendLog("Đã tạm tắt đồng bộ tự động")
         }
@@ -966,11 +966,11 @@ final class FamilySyncCoordinator: ObservableObject {
                 mesh.send(reqMsg, to: peer)
             }
             if localHasNewerSettings || localHasNewerActivity {
-                Task { await self.broadcastStateToWiFiPeers(targetPeer: peer) }
+                Task { [weak self] in await self?.broadcastStateToWiFiPeers(targetPeer: peer) }
             }
 
         case .requestState:
-            Task { await self.broadcastStateToWiFiPeers(targetPeer: peer) }
+            Task { [weak self] in await self?.broadcastStateToWiFiPeers(targetPeer: peer) }
 
         case .fullState:
             guard let enc = msg.encryptedPayload else { return }

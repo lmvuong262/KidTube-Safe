@@ -125,6 +125,13 @@ struct ParentAuthGateSheet: View {
             }
         }
         .navigationViewStyle(.stack)
+        .onAppear {
+            pinInput = ""
+            confirmPinInput = ""
+            errorMessage = nil
+            isCreatingPIN = !ParentalSecurityVault.hasPIN
+            lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
+        }
     }
 
     private func handleSubmit() {

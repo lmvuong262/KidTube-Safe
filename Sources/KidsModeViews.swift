@@ -50,6 +50,7 @@ struct KidsTubeRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showParentGate = false
+    @State private var pendingOpenParentDashboard = false
     @State private var showParentDashboard = false
     @State private var showSearchBar = false
     @State private var showChildSwitcher = false
@@ -204,10 +205,15 @@ struct KidsTubeRootView: View {
                 }
             }
         }
-        .sheet(isPresented: $showParentGate) {
-            ParentAuthGateSheet(store: store) {
-                showParentGate = false
+        .sheet(isPresented: $showParentGate, onDismiss: {
+            if pendingOpenParentDashboard {
+                pendingOpenParentDashboard = false
                 showParentDashboard = true
+            }
+        }) {
+            ParentAuthGateSheet(store: store) {
+                pendingOpenParentDashboard = true
+                showParentGate = false
             }
         }
         .sheet(isPresented: $showParentDashboard) {
@@ -498,7 +504,6 @@ struct KidsTubeRootView: View {
                         historyView(width: availableWidth, usePadSplit: usePadSplit)
                     }
                 }
-                .coordinateSpace(name: "kidsScrollSpace")
                 .onPreferenceChange(KidsScrollOffsetKey.self) { val in
                     handleScrollOffset(val)
                 }
@@ -1039,6 +1044,7 @@ struct KidsTubeRootView: View {
                 .padding(.bottom, usePadSplit ? 24 : 88)
             }
         }
+        .coordinateSpace(name: "kidsScrollSpace")
     }
 
     // MARK: - Tab 3: Visual Approved Channels Grid
@@ -1242,6 +1248,7 @@ struct KidsTubeRootView: View {
                 }
             }
         }
+        .coordinateSpace(name: "kidsScrollSpace")
     }
 
     // MARK: - Modern Swipeable Floating Glass Bottom Bar (Tap + Swipe/Scrub + Haptics)
