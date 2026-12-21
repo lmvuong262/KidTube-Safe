@@ -537,168 +537,194 @@ struct KidsTubeRootView: View {
 
     private func compactTopHeader(availableWidth: CGFloat, usePadSplit: Bool) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: usePadSplit ? 8 : 6) {
-            if usePadSplit && isPadSidebarCollapsed {
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        isPadSidebarCollapsed = false
+            HStack(spacing: usePadSplit ? 6 : 2) {
+                if usePadSplit && isPadSidebarCollapsed {
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            isPadSidebarCollapsed = false
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.primary)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Mở thanh bên" : "Show Sidebar")
+                }
+
+                if !usePadSplit || isPadSidebarCollapsed {
+                    Button {
+                        store.selectedTab = .home
+                        store.selectedCategory = .all
+                        store.selectedChannelId = nil
+                        store.selectedPlaylistId = nil
+                        store.searchQuery = ""
+                        homeDisplayLimit = 48
+                    } label: {
+                        KidsTubeBrandMark(compact: isCompactHeight || availableWidth < 340, narrow: availableWidth < 390, theme: store.festiveTheme)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Bắp Bơ TV")
+                }
+
+                if usePadSplit {
+                    // Clean native rounded-rect search field on iPad
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField(
+                            store.language == .vi ? "Tìm video..." : "Search...",
+                            text: $store.searchQuery
+                        )
+                        .font(.system(.subheadline, design: .rounded))
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+
+                        if !store.searchQuery.isEmpty {
+                            Button { store.searchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(store.language == .vi ? "Xóa tìm kiếm" : "Clear Search")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: 380)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Spacer(minLength: 6)
+                } else {
+                    Spacer(minLength: 4)
+
+                    // Child Avatar Quick Switcher (44x44pt hit target)
+                    Button {
+                        showChildSwitcher = true
+                    } label: {
+                        ChildAvatarBadge(child: store.activeChild, size: 34)
+                            .overlay(Circle().stroke(readableAccent.opacity(0.65), lineWidth: 1.5))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Chọn hồ sơ: \(store.activeChild.nickname)" : "Switch Profile: \(store.activeChild.nickname)")
+
+                    // Search Icon Button (44x44pt hit target)
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            showSearchBar.toggle()
+                            if !showSearchBar { store.searchQuery = "" }
+                        }
+                    } label: {
+                        Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(showSearchBar ? Color.white : Color.primary)
+                            .frame(width: 36, height: 36)
+                            .background(showSearchBar ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? (showSearchBar ? "Đóng tìm kiếm" : "Tìm kiếm video") : (showSearchBar ? "Close Search" : "Search Videos"))
+                }
+
+                // Theme Picker Icon Button (44x44pt hit target, keeps vibrant 8-theme identity)
+                if !usePadSplit || isPadSidebarCollapsed {
+                    Button {
+                        showThemePicker = true
+                    } label: {
+                        Image(systemName: store.festiveTheme.iconName)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                LinearGradient(
+                                    colors: store.festiveTheme.previewGradientColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Đổi chủ đề giao diện" : "Change Theme")
+                }
+
+                // Refresh Icon Button on iPad (iPhone uses native Pull-to-Refresh for a breathable 4-button header)
+                if usePadSplit {
+                    Button {
+                        HapticFeedback.impactLight()
+                        homeDisplayLimit = 48
+                        Task {
+                            await store.pullToRefreshFeedAsync()
+                        }
+                    } label: {
+                        Group {
+                            if store.isSyncing {
+                                ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
                         .frame(width: 36, height: 36)
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Làm mới danh sách video" : "Refresh Video Feed")
                 }
-                .buttonStyle(.plain)
-            }
 
-            if !usePadSplit || isPadSidebarCollapsed {
-                Button {
-                    store.selectedTab = .home
-                    store.selectedCategory = .all
-                    store.selectedChannelId = nil
-                    store.selectedPlaylistId = nil
-                    store.searchQuery = ""
-                    homeDisplayLimit = 48
-                } label: {
-                    KidsTubeBrandMark(compact: isCompactHeight || availableWidth < 340, narrow: availableWidth < 390, theme: store.festiveTheme)
-                }
-                .buttonStyle(.plain)
-            }
+                // Parent Lock Button (44x44pt hit target)
+                if !usePadSplit || isPadSidebarCollapsed {
+                    Button {
+                        showParentGate = true
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(readableAccent)
+                                .frame(width: 36, height: 36)
+                                .background(readableAccent.opacity(colorScheme == .dark ? 0.20 : 0.12))
+                                .clipShape(Circle())
 
-            if usePadSplit {
-                // Clean visual search capsule on iPad
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        store.language == .vi ? "Tìm video..." : "Search...",
-                        text: $store.searchQuery
-                    )
-                    .font(.system(.subheadline, design: .rounded))
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-
-                    if !store.searchQuery.isEmpty {
-                        Button { store.searchQuery = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                            if !store.pendingVideos.isEmpty {
+                                Circle()
+                                    .fill(activeAccent)
+                                    .frame(width: 9, height: 9)
+                                    .offset(x: 1, y: -1)
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Chế độ Phụ huynh" : "Parent Mode")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .frame(maxWidth: 380)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(Capsule())
-
-                Spacer(minLength: 6)
-            } else {
-                Spacer(minLength: 4)
-
-                // Child Avatar Quick Switcher
-                Button {
-                    showChildSwitcher = true
-                } label: {
-                    ChildAvatarBadge(child: store.activeChild, size: 32)
-                        .overlay(Circle().stroke(readableAccent.opacity(0.60), lineWidth: 1.6))
-                }
-                .buttonStyle(.plain)
-
-                // Search Icon Button
-                Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        showSearchBar.toggle()
-                        if !showSearchBar { store.searchQuery = "" }
-                    }
-                } label: {
-                    Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(showSearchBar ? .white : .primary)
-                        .frame(width: 32, height: 32)
-                        .background(showSearchBar ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
             }
-
-            // Theme Picker Icon Button (vibrant gradient)
-            if !usePadSplit || isPadSidebarCollapsed {
-                Button {
-                    showThemePicker = true
-                } label: {
-                    Image(systemName: store.festiveTheme.iconName)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(
-                            LinearGradient(
-                                colors: store.festiveTheme.previewGradientColors,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            // Refresh Icon Button (Live Sync + Fresh Discovery Feed Rotation)
-            Button {
-                HapticFeedback.impactLight()
-                homeDisplayLimit = 48
-                Task {
-                    await store.pullToRefreshFeedAsync()
-                }
-            } label: {
-                Group {
-                    if store.isSyncing {
-                        ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.primary)
-                    }
-                }
-                .frame(width: 32, height: 32)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-
-            // Parent Lock Button (on iPhone or collapsed iPad sidebar)
-            if !usePadSplit || isPadSidebarCollapsed {
-                Button {
-                    showParentGate = true
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(readableAccent)
-                            .frame(width: 32, height: 32)
-                            .background(readableAccent.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                            .clipShape(Circle())
-
-                        if !store.pendingVideos.isEmpty {
-                            Circle()
-                                .fill(activeAccent)
-                                .frame(width: 9, height: 9)
-                                .offset(x: 2, y: -2)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-            .padding(.horizontal, 12)
-            .padding(.top, isCompactHeight ? 6 : 8)
-            .padding(.bottom, store.festiveTheme == .classic ? (isCompactHeight ? 6 : 8) : 4)
+            .padding(.horizontal, 10)
+            .padding(.top, isCompactHeight ? 2 : 4)
+            .padding(.bottom, store.festiveTheme == .classic ? (isCompactHeight ? 2 : 4) : 2)
 
             if store.festiveTheme == .classic {
-                Divider().opacity(0.18)
+                Divider().opacity(0.45)
             } else {
                 FestiveHeaderGarland(theme: store.festiveTheme)
             }
@@ -729,7 +755,7 @@ struct KidsTubeRootView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(Capsule())
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(.regularMaterial)
@@ -776,116 +802,130 @@ struct KidsTubeRootView: View {
                 ScrollOffsetAnchor()
                 pullToRefreshHeader
 
-                // Vibrant Icon-Forward Category Chips
+                // Clean Native Category Filter Bar (Rounded Rectangles, Zero Drop-Shadow Clutter)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(LearningCategory.allCases) { cat in
                             let selected = store.selectedCategory == cat
                             let pillColor = (cat == .all) ? activeAccent : cat.accentColor
                             Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                HapticFeedback.selectionChanged()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
                                     store.selectedCategory = cat
                                     homeDisplayLimit = 48
                                 }
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: cat.iconName)
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 13, weight: .semibold))
                                     Text(cat.title(lang: store.language))
-                                        .font(.system(.caption, design: .rounded).weight(.bold))
+                                        .font(.system(.subheadline, design: .rounded).weight(selected ? .bold : .semibold))
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
-                                .padding(.horizontal, 12)
+                                .padding(.horizontal, 13)
                                 .padding(.vertical, 8)
-                                .background(selected ? pillColor : Color(uiColor: .systemBackground).opacity(0.92))
-                                .foregroundStyle(selected ? .white : .primary)
-                                .clipShape(Capsule())
-                                .shadow(color: selected ? pillColor.opacity(0.28) : Color.black.opacity(0.04), radius: 5, y: 2)
+                                .frame(minHeight: 36)
+                                .background(selected ? pillColor : Color(uiColor: .secondarySystemGroupedBackground))
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                     .padding(.horizontal, 14)
                 }
-                .padding(.top, 10)
+                .padding(.top, 8)
 
-                // Visual Channel Avatar Strip
-                if !store.approvedChannelsForActiveChild.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ChannelChipButton(
-                                title: store.language == .vi ? "Tất cả" : "All",
-                                initial: "★",
-                                color: readableAccent,
-                                avatarURL: nil,
-                                isSelected: store.selectedChannelId == nil
-                            ) {
+                // Active Channel Filter Banner (Shown only when a channel was chosen from Channels tab — keeps Home feed uncluttered!)
+                if let selChId = store.selectedChannelId,
+                   let selCh = store.approvedChannelsForActiveChild.first(where: { $0.id == selChId }) {
+                    HStack(spacing: 10) {
+                        ChannelAvatarView(
+                            name: selCh.name,
+                            colorHex: selCh.avatarColorHex,
+                            avatarURLString: selCh.avatarURL,
+                            size: 30
+                        )
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(selCh.name)
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(store.language == .vi ? "Đang lọc theo kênh" : "Filtering by channel")
+                                .font(.system(.caption2, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            withAnimation(.easeInOut(duration: 0.18)) {
                                 store.selectedChannelId = nil
                                 store.selectedPlaylistId = nil
                             }
-
-                            ForEach(store.approvedChannelsForActiveChild) { ch in
-                                ChannelChipButton(
-                                    title: ch.name,
-                                    initial: String(ch.name.prefix(1)).uppercased(),
-                                    color: ColorHex.color(from: ch.avatarColorHex),
-                                    avatarURL: ch.avatarURL,
-                                    isSelected: store.selectedChannelId == ch.id
-                                ) {
-                                    let next = (store.selectedChannelId == ch.id) ? nil : ch.id
-                                    store.selectedChannelId = next
-                                    store.selectedPlaylistId = nil
-                                }
-                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 30)
+                                .background(Color(uiColor: .tertiarySystemFill))
+                                .clipShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
+                        .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityLabel(store.language == .vi ? "Bỏ lọc kênh \(selCh.name)" : "Clear channel filter")
                     }
-                }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 14)
 
-                // Direct Playlist Filter Strip when a channel with multiple playlists is selected
-                if let selChId = store.selectedChannelId,
-                   let selCh = store.approvedChannelsForActiveChild.first(where: { $0.id == selChId }),
-                   selCh.playlists.count >= 2 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Button {
-                                HapticFeedback.selectionChanged()
-                                store.selectedPlaylistId = nil
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "list.bullet.rectangle")
-                                        .font(.system(size: 10, weight: .bold))
-                                    Text(store.language == .vi ? "Tất cả Playlist" : "All Playlists")
-                                        .font(.system(.caption2, design: .rounded).weight(.bold))
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(store.selectedPlaylistId == nil ? activeAccent : Color(uiColor: .systemBackground).opacity(0.92))
-                                .foregroundStyle(store.selectedPlaylistId == nil ? .white : .primary)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-
-                            ForEach(selCh.playlists) { pl in
-                                let active = store.selectedPlaylistId == pl.id
+                    // Direct Playlist Filter Strip when this channel has multiple playlists
+                    if selCh.playlists.count >= 2 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
                                 Button {
                                     HapticFeedback.selectionChanged()
-                                    store.selectedPlaylistId = active ? nil : pl.id
+                                    store.selectedPlaylistId = nil
                                 } label: {
-                                    Text("\(pl.title) (\(pl.videoIDs.count))")
-                                        .font(.system(.caption2, design: .rounded).weight(.bold))
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 6)
-                                        .background(active ? Color.purple : Color(uiColor: .systemBackground).opacity(0.92))
-                                        .foregroundStyle(active ? .white : .primary)
-                                        .clipShape(Capsule())
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "list.bullet.rectangle")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(store.language == .vi ? "Tất cả Playlist" : "All Playlists")
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(store.selectedPlaylistId == nil ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
+                                    .foregroundStyle(store.selectedPlaylistId == nil ? Color.white : Color.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
+
+                                ForEach(selCh.playlists) { pl in
+                                    let active = store.selectedPlaylistId == pl.id
+                                    Button {
+                                        HapticFeedback.selectionChanged()
+                                        store.selectedPlaylistId = active ? nil : pl.id
+                                    } label: {
+                                        Text("\(pl.title) (\(pl.videoIDs.count))")
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(active ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
+                                            .foregroundStyle(active ? Color.white : Color.primary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    }
+                                    .buttonStyle(TactileControlButtonStyle())
+                                }
                             }
+                            .padding(.horizontal, 14)
                         }
-                        .padding(.horizontal, 14)
                     }
                 }
 
@@ -1256,14 +1296,13 @@ struct KidsTubeRootView: View {
     private var floatingBottomNavBar: some View {
         let tabs = KidsTab.allCases
         let isDark = (colorScheme == .dark)
-        let inactiveColor = isDark ? Color.white.opacity(0.86) : Color(red: 0.20, green: 0.22, blue: 0.28)
-        let glassBacking = Color(uiColor: .systemBackground).opacity(isDark ? 0.78 : 0.88)
+        let inactiveColor = isDark ? Color.white.opacity(0.78) : Color(uiColor: .secondaryLabel)
 
         return GeometryReader { barGeo in
-            let horizontalInset: CGFloat = 7
+            let horizontalInset: CGFloat = 6
             let innerWidth = max(1, barGeo.size.width - horizontalInset * 2)
 
-            HStack(spacing: 3) {
+            HStack(spacing: 2) {
                 ForEach(tabs) { tab in
                     let active = store.selectedTab == tab
                     Button {
@@ -1278,15 +1317,15 @@ struct KidsTubeRootView: View {
                             selectBottomTab(tab, withHaptic: true)
                         }
                     } label: {
-                        VStack(spacing: 2.5) {
+                        VStack(spacing: 2) {
                             Image(systemName: tab.iconName)
                                 .symbolRenderingMode(.monochrome)
-                                .font(.system(size: active ? 19 : 18, weight: active ? .bold : .semibold))
-                                .scaleEffect(active && navIsDragging ? 1.07 : 1.0)
+                                .font(.system(size: active ? 18 : 17, weight: active ? .bold : .medium))
+                                .scaleEffect(active && navIsDragging ? 1.06 : 1.0)
                             Text(tab.title(lang: store.language))
-                                .font(.system(size: 9.5, weight: active ? .bold : .semibold, design: .rounded))
+                                .font(.system(.caption2, design: .rounded).weight(active ? .bold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .minimumScaleFactor(0.8)
                         }
                         .padding(.horizontal, 2)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1294,14 +1333,7 @@ struct KidsTubeRootView: View {
                             ZStack {
                                 if active {
                                     Capsule()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: store.festiveTheme.previewGradientColors,
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .shadow(color: activeAccent.opacity(isDark ? 0.42 : 0.30), radius: 5, y: 2)
+                                        .fill(activeAccent)
                                         .matchedGeometryEffect(id: "floatingActiveTabPill", in: bottomNavNamespace)
                                 }
                             }
@@ -1310,35 +1342,25 @@ struct KidsTubeRootView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title(lang: store.language))
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, horizontalInset)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                ZStack {
-                    Capsule().fill(.regularMaterial)
-                    Capsule().fill(glassBacking)
-                }
-            )
+            // Single clean glass layer — zero double-stacking or competing dual shadows
+            .background(Capsule().fill(.ultraThinMaterial))
             .overlay(
                 Capsule().stroke(
-                    LinearGradient(
-                        colors: store.festiveTheme.cardBorderColors(for: colorScheme),
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ),
-                    lineWidth: store.festiveTheme == .classic ? 1.0 : 1.7
+                    store.festiveTheme == .classic
+                        ? Color.primary.opacity(isDark ? 0.16 : 0.10)
+                        : activeAccent.opacity(isDark ? 0.42 : 0.30),
+                    lineWidth: store.festiveTheme == .classic ? 0.7 : 1.1
                 )
             )
-            .overlay(
-                Capsule()
-                    .inset(by: 1.2)
-                    .stroke(Color.white.opacity(isDark ? 0.14 : 0.55), lineWidth: 0.6)
-            )
             .clipShape(Capsule())
-            .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.14), radius: 14, y: 6)
-            .shadow(color: activeAccent.opacity(store.festiveTheme == .classic ? 0.08 : 0.22), radius: 10, y: 3)
+            .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.10), radius: 10, y: 4)
             .contentShape(Capsule())
             .simultaneousGesture(
                 DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -1396,22 +1418,84 @@ struct KidsTubeRootView: View {
     }
 
     private var emptySearchOrFeedView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: store.searchQuery.isEmpty ? "play.tv.fill" : "magnifyingglass")
-                .font(.system(size: 42))
-                .foregroundStyle(activeAccent.opacity(0.7))
+        let hasActiveFilter = !store.searchQuery.isEmpty || store.selectedCategory != .all || store.selectedChannelId != nil || store.selectedPlaylistId != nil
+        return VStack(spacing: 14) {
+            Image(systemName: hasActiveFilter ? "magnifyingglass" : "play.tv.fill")
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(activeAccent.opacity(0.78))
+
             Text(
-                store.searchQuery.isEmpty
-                    ? (store.language == .vi ? "Chưa có video" : "No videos yet")
-                    : (store.language == .vi ? "Chưa tìm thấy video phù hợp. Bé hãy thử từ khóa khác nhé!" : "No matching videos found.")
+                hasActiveFilter
+                    ? (store.language == .vi ? "Không tìm thấy video phù hợp" : "No matching videos found")
+                    : (store.language == .vi ? "Chưa có video nào" : "No videos yet")
             )
-            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+            .font(.system(.headline, design: .rounded).weight(.bold))
+            .foregroundStyle(.primary)
+
+            Text(
+                hasActiveFilter
+                    ? (store.language == .vi ? "Thử xóa bộ lọc hiện tại hoặc tìm bằng từ khóa khác." : "Try clearing your active filters or using a different keyword.")
+                    : (store.language == .vi ? "Phụ huynh có thể thêm kênh YouTube an toàn hoặc làm mới danh sách." : "Parents can add approved YouTube channels or refresh the feed.")
+            )
+            .font(.system(.subheadline, design: .rounded))
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 28)
+
+            HStack(spacing: 10) {
+                if hasActiveFilter {
+                    Button {
+                        HapticFeedback.selectionChanged()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            store.searchQuery = ""
+                            store.selectedCategory = .all
+                            store.selectedChannelId = nil
+                            store.selectedPlaylistId = nil
+                            showSearchBar = false
+                        }
+                    } label: {
+                        Text(store.language == .vi ? "Xóa bộ lọc" : "Clear Filters")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                            .background(activeAccent)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                } else {
+                    Button {
+                        showParentGate = true
+                    } label: {
+                        Text(store.language == .vi ? "Mở Cài đặt Phụ huynh" : "Open Parent Mode")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                            .background(activeAccent)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+
+                    Button {
+                        HapticFeedback.impactLight()
+                        Task { await store.pullToRefreshFeedAsync() }
+                    } label: {
+                        Text(store.language == .vi ? "Làm mới" : "Refresh")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .foregroundStyle(.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(TactileControlButtonStyle())
+                }
+            }
+            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
+        .padding(.top, 56)
     }
 
     private func makeVideoGridColumns(for width: CGFloat) -> [GridItem] {
@@ -1530,51 +1614,6 @@ struct ChildAvatarBadge: View {
     }
 }
 
-private struct ChannelChipButton: View {
-    let title: String
-    let initial: String
-    let color: Color
-    let avatarURL: String?
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                ZStack {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 24, height: 24)
-                        .overlay(
-                            Text(initial)
-                                .font(.system(size: 11, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                        )
-                    if let urlStr = avatarURL, let url = URL(string: urlStr) {
-                        SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 180)
-                            .frame(width: 24, height: 24)
-                            .clipShape(Circle())
-                    }
-                }
-                Text(title)
-                    .font(.system(.caption, design: .rounded).weight(isSelected ? .bold : .semibold))
-                    .foregroundStyle(isSelected ? color : .primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.leading, 4)
-            .padding(.trailing, 10)
-            .padding(.vertical, 4)
-            .background(isSelected ? color.opacity(0.15) : Color(uiColor: .systemBackground).opacity(0.92))
-            .overlay(
-                Capsule().stroke(isSelected ? color : Color(uiColor: .separator).opacity(0.2), lineWidth: isSelected ? 1.5 : 0.7)
-            )
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 private struct KidsVideoCard: View {
     let video: ManagedVideo
     let channelColor: Color
@@ -1589,10 +1628,12 @@ private struct KidsVideoCard: View {
     @Environment(\.colorScheme) private var colorScheme
     private var themeAccent: Color { theme.accentColor }
     private var readableThemeAccent: Color { theme.readableAccentColor(for: colorScheme) }
+    private var isClassic: Bool { theme == .classic }
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            // 1. Primary Video Thumbnail Tap Area (Decoupled from Favorite Heart Button — zero gesture conflict!)
+            Button(action: onTap) {
                 Color(uiColor: .secondarySystemFill)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .overlay(SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 1080))
@@ -1604,13 +1645,13 @@ private struct KidsVideoCard: View {
                                     .font(.system(size: 9, weight: .black))
                             }
                             Text(video.isShortVideo ? "SHORTS" : video.durationText)
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .font(.system(.caption2, design: .rounded).weight(.bold))
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(video.isShortVideo ? themeAccent : Color.black.opacity(0.76))
+                        .background(video.isShortVideo ? themeAccent : Color.black.opacity(0.78))
                         .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .padding(8),
                         alignment: .bottomTrailing
                     )
@@ -1619,67 +1660,85 @@ private struct KidsVideoCard: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(Color.primary.opacity(0.08), lineWidth: 0.6)
                     )
+            }
+            .buttonStyle(TactileVideoButtonStyle(cornerRadius: 14))
+            .accessibilityLabel(video.title)
 
-                HStack(alignment: .top, spacing: 9) {
-                    ZStack {
-                        Circle()
-                            .fill(channelColor)
-                            .frame(width: 32, height: 32)
-                            .overlay(
-                                Text(String(video.channelName.prefix(1)).uppercased())
-                                    .font(.system(size: 13, weight: .black, design: .rounded))
-                                    .foregroundStyle(.white)
-                            )
-                        if let urlStr = channelAvatarURL, let url = URL(string: urlStr) {
-                            SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 200)
-                                .frame(width: 32, height: 32)
-                                .clipShape(Circle())
+            // 2. Metadata Row: Title/Channel Tap Area + Sibling 44x44pt Favorite Button
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: onTap) {
+                    HStack(alignment: .top, spacing: 9) {
+                        ZStack {
+                            Circle()
+                                .fill(channelColor)
+                                .frame(width: 34, height: 34)
+                                .overlay(
+                                    Text(String(video.channelName.prefix(1)).uppercased())
+                                        .font(.system(size: 13, weight: .black, design: .rounded))
+                                        .foregroundStyle(.white)
+                                )
+                            if let urlStr = channelAvatarURL, let url = URL(string: urlStr) {
+                                SafeThumbnailView(url: url, fallbackIcon: "person.fill", maxPixelSize: 200)
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
+                            }
                         }
-                    }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(video.title)
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .frame(minHeight: 36, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(video.title)
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
 
-                        HStack(spacing: 6) {
-                            Text(video.channelName)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            Text("\(video.channelName) • \(video.primaryCategory.title(lang: language))")
+                                .font(.system(.caption, design: .rounded).weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-
-                            Image(systemName: video.primaryCategory.iconName)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(video.primaryCategory.accentColor)
-                                .padding(4)
-                                .background(video.primaryCategory.accentColor.opacity(0.14))
-                                .clipShape(Circle())
                         }
                     }
-
-                    Spacer(minLength: 0)
-
-                    Button(action: onToggleFav) {
-                        Image(systemName: isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(isFavorite ? readableThemeAccent : .secondary.opacity(0.82))
-                            .padding(4)
-                    }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 2)
+                .buttonStyle(.plain)
+
+                // Independent 44x44pt Favorite Button (Never nested inside outer Button!)
+                Button {
+                    HapticFeedback.selectionChanged()
+                    onToggleFav()
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isFavorite ? readableThemeAccent : Color(uiColor: .secondaryLabel))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+                .offset(x: 6, y: -6)
+                .accessibilityLabel(
+                    language == .vi
+                        ? (isFavorite ? "Bỏ yêu thích \(video.title)" : "Thêm vào yêu thích \(video.title)")
+                        : (isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                )
             }
-            .padding(9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color(uiColor: .systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-            .overlay(FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19, showCornerCharacters: showFrameCharacters))
-            .shadow(color: theme.accentColor.opacity(theme == .classic ? 0.06 : 0.16), radius: 10, y: 4)
+            .padding(.horizontal, isClassic ? 2 : 2)
         }
-        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 19))
+        .padding(isClassic ? 0 : 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(isClassic ? Color.clear : Color(uiColor: .systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: isClassic ? 14 : 19, style: .continuous))
+        .overlay(
+            Group {
+                if !isClassic {
+                    FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19, showCornerCharacters: showFrameCharacters)
+                }
+            }
+        )
+        .shadow(
+            color: isClassic ? Color.clear : theme.accentColor.opacity(0.14),
+            radius: isClassic ? 0 : 8,
+            y: isClassic ? 0 : 3
+        )
     }
 }
 
@@ -1835,7 +1894,7 @@ struct ChildProfileEditorSheet: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Label(
                             store.language == .vi ? "Ảnh Chibi gia đình (tách từ Logo)" : "Chibi Family Portraits",
-                            systemImage: "sparkles"
+                            systemImage: "person.2.crop.square.stack.fill"
                         )
                         .font(.system(.subheadline, design: .rounded).weight(.heavy))
 

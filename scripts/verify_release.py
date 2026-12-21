@@ -453,7 +453,7 @@ def matches_signature(call_labels, decl_params):
 # =============================================================================
 def main():
     print("================================================================")
-    print("  BapBoTV Comprehensive Release Verification Pipeline (8 Gates) ")
+    print("  BapBoTV Comprehensive Release Verification Pipeline (9 Gates) ")
     print("================================================================")
 
     swift_files = sorted(p for p in SRC_DIR.glob("*.swift"))
@@ -1048,6 +1048,84 @@ def main():
         "Mid-playback rebuildDerivedCache() storm still present",
     )
 
+    # 8g. Verify Direct Clean Iframe Reload architecture (zero loadVideoById switches + wv.stopLoading() + blank park)
+    play_blk = player_src[player_src.index("func play(videoId: String, startSeconds: Int)"):player_src.index("func ensurePlaying(")]
+    boot_blk = player_src[player_src.index("private func bootEngine("):player_src.index("let html = \"\"\"")]
+    park_blk = player_src[player_src.index("func stopAndPark()"):player_src.index("func pauseForBackground()")]
+    check(
+        "loadVideoById" not in player_src
+        and "bapBoLoadVideo" not in player_src
+        and "wv.stopLoading()" in boot_blk
+        and "wv.stopLoading()" in park_blk
+        and "background:#000" in park_blk,
+        "Direct Clean Iframe Reload PASSED: zero loadVideoById switching, wv.stopLoading() on boot/park & blank black park",
+        "loadVideoById still present or missing wv.stopLoading()/blank park teardown!",
+    )
+
+    # 8h. Verify activePlaySeq += 1 runs STRICTLY BEFORE scheduleLoadingSafetyDismiss() inside play()
+    seq_pos = play_blk.find("activePlaySeq += 1")
+    safety_pos = play_blk.find("scheduleLoadingSafetyDismiss()")
+    check(
+        seq_pos != -1 and safety_pos != -1 and seq_pos < safety_pos,
+        "Loading Safety Timer Seq Order PASSED: activePlaySeq increments strictly before scheduleLoadingSafetyDismiss()",
+        "CRITICAL: scheduleLoadingSafetyDismiss() called before activePlaySeq += 1 (expectedSeq would never match)!",
+    )
+
+
+
+    # --- GATE 9: UI/UX Craft, Accessibility & Native iOS Polish (Unslop Audit) ---
+    print("\n[Gate 9] UI/UX Craft, Touch Targets, Accessibility & Native iOS Polish")
+
+    total_a11y = sum(contents[f].count(".accessibilityLabel(") for f in ("KidsModeViews.swift", "ParentModeViews.swift", "YouTubePlayerView.swift"))
+    check(
+        total_a11y >= 20,
+        f"Accessibility labels added across Kids, Parent & Player icon buttons ({total_a11y} labels)",
+        f"Too few .accessibilityLabel annotations ({total_a11y} < 20)",
+    )
+
+    card_blk = kids_src[kids_src.index("private struct KidsVideoCard:"):kids_src.index("// MARK: - Child Switcher")]
+    check(
+        "private var isClassic: Bool { theme == .classic }" in card_blk
+        and card_blk.count("Button(action: onTap)") == 2
+        and ".frame(width: 44, height: 44)" in card_blk
+        and "ChannelChipButton" not in kids_src,
+        "KidsVideoCard decoupled from nested Favorite button (44x44pt), Classic mode de-boxed & Home Channel clutter removed",
+        "KidsVideoCard decoupling, Classic de-boxing, or Home decluttering incomplete",
+    )
+
+    dock_blk = kids_src[kids_src.index("private var floatingBottomNavBar:"):kids_src.index("private func selectBottomTab(")]
+    check(
+        "Capsule().fill(.ultraThinMaterial)" in dock_blk
+        and dock_blk.count(".shadow(") == 1
+        and "font(.system(.caption2, design: .rounded)" in dock_blk,
+        "Floating bottom dock simplified to 1 clean glass layer (.ultraThinMaterial, 1 shadow, Dynamic Type .caption2)",
+        "Floating bottom dock still over-layered or uses fixed tiny font",
+    )
+
+    check(
+        "Picker(\"\", selection: $selectedSection)" in parent_src
+        and ".pickerStyle(.segmented)" in parent_src
+        and 'case .all: return "play.square.stack.fill"' in models_src_v,
+        "Parent Dashboard uses native iOS Segmented Picker & AI sparkles clichés replaced with semantic SF Symbols",
+        "Parent Dashboard segmented Picker or semantic icon replacement missing",
+    )
+
+    gate_blk_v9 = parent_src[parent_src.index("struct ParentAuthGateSheet:"):parent_src.index("enum ParentSectionTab:")]
+    check(
+        "pinKeypadButton(" in gate_blk_v9
+        and "delete.left.fill" in gate_blk_v9
+        and "SecureField(" not in gate_blk_v9,
+        "Native visual PIN dots + 3x4 circular numeric keypad implemented in ParentAuthGateSheet",
+        "ParentAuthGateSheet still uses plain SecureField instead of native keypad",
+    )
+
+    empty_blk = kids_src[kids_src.index("private var emptySearchOrFeedView:"):kids_src.index("private func makeVideoGridColumns(")]
+    check(
+        "Xóa bộ lọc" in empty_blk and "Mở Cài đặt Phụ huynh" in empty_blk,
+        "Actionable empty state provides Clear Filters / Open Parent Mode / Refresh actions",
+        "Empty state missing recovery actions",
+    )
+
 
     # Summary
     print("\n================================================================")
@@ -1058,7 +1136,7 @@ def main():
         print("================================================================")
         sys.exit(1)
     else:
-        print(f"  RESULT: ALL 8 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
+        print(f"  RESULT: ALL 9 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
         print("================================================================")
         sys.exit(0)
 

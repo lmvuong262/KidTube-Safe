@@ -114,7 +114,7 @@ enum LearningCategory: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var iconName: String {
         switch self {
-        case .all: return "sparkles"
+        case .all: return "play.square.stack.fill"
         case .english: return "book.fill"
         case .science: return "atom"
         case .math: return "function"

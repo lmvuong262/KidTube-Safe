@@ -10,102 +10,206 @@ struct ParentAuthGateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pinInput = ""
     @State private var confirmPinInput = ""
+    @State private var isConfirmingNewPIN = false
     @State private var isCreatingPIN = !ParentalSecurityVault.hasPIN
     @State private var lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
     @State private var errorMessage: String? = nil
 
+    private var accent: Color { store.festiveTheme.accentColor }
+
+    private var activeDigits: String {
+        (isCreatingPIN && isConfirmingNewPIN) ? confirmPinInput : pinInput
+    }
+
+    private var canUseBio: Bool {
+        !isCreatingPIN && store.biometricEnabled && ParentalSecurityVault.canUseBiometrics()
+    }
+
+    private var headerTitle: String {
+        if isCreatingPIN {
+            if isConfirmingNewPIN {
+                return store.language == .vi ? "Xác nhận mã PIN" : "Confirm PIN"
+            }
+            return store.language == .vi ? "Tạo mã PIN Phụ huynh" : "Create Parent PIN"
+        }
+        return store.language == .vi ? "Chế độ Phụ huynh" : "Parent Mode"
+    }
+
+    private var headerSubtitle: String {
+        if isCreatingPIN {
+            if isConfirmingNewPIN {
+                return store.language == .vi ? "Nhập lại đúng mã PIN vừa tạo" : "Re-enter your new PIN to confirm"
+            }
+            return store.language == .vi ? "Chọn từ 4 đến 6 chữ số để khóa cài đặt" : "Choose 4 to 6 digits to lock settings"
+        }
+        return store.language == .vi ? "Nhập mã PIN (4–6 chữ số)" : "Enter your 4–6 digit PIN"
+    }
 
     var body: some View {
         NavigationView {
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 VStack(spacing: 18) {
-                    ZStack {
-                        Circle()
-                            .fill(store.festiveTheme.accentColor.opacity(0.14))
-                            .frame(width: 76, height: 76)
+                    VStack(spacing: 6) {
                         Image(systemName: lockoutSeconds > 0 ? "lock.fill" : "lock.shield.fill")
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(store.festiveTheme.accentColor)
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundStyle(lockoutSeconds > 0 ? BrandPalette.red : accent)
+                            .padding(.top, 6)
+
+                        Text(headerTitle)
+                            .font(.system(.title3, design: .rounded).weight(.bold))
+
+                        Text(headerSubtitle)
+                            .font(.system(.footnote, design: .rounded))
+                            .foregroundStyle(.secondary)
                     }
 
-                    Text(
-                        isCreatingPIN
-                            ? (store.language == .vi ? "Tạo mã PIN" : "Create PIN")
-                            : (store.language == .vi ? "Chế độ Phụ huynh" : "Parent Mode")
-                    )
-                    .font(.system(.title2, design: .rounded).weight(.heavy))
-
-                    SecureField("PIN (4–6)", text: $pinInput)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 210)
-                        .multilineTextAlignment(.center)
-                        .disabled(lockoutSeconds > 0)
-
-                    if isCreatingPIN {
-                        SecureField(store.language == .vi ? "Nhập lại PIN" : "Confirm PIN", text: $confirmPinInput)
-                            .keyboardType(.numberPad)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 210)
-                            .multilineTextAlignment(.center)
+                    // Visual PIN Dots (4–6 digits)
+                    HStack(spacing: 12) {
+                        let visibleSlots = max(4, min(6, activeDigits.count + (activeDigits.count < 6 ? 0 : 0)))
+                        let totalDots = isCreatingPIN ? 6 : max(4, min(6, max(4, activeDigits.count)))
+                        ForEach(0..<totalDots, id: \.self) { idx in
+                            let filled = idx < activeDigits.count
+                            Circle()
+                                .fill(filled ? accent : Color.clear)
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Circle()
+                                        .stroke(filled ? accent : Color(uiColor: .tertiaryLabel), lineWidth: 1.6)
+                                )
+                                .scaleEffect(filled ? 1.12 : 1.0)
+                                .animation(.spring(response: 0.18, dampingFraction: 0.72), value: activeDigits.count)
+                        }
+                        let _ = visibleSlots
                     }
+                    .frame(height: 24)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(store.language == .vi ? "Đã nhập \(activeDigits.count) chữ số PIN" : "\(activeDigits.count) PIN digits entered")
 
                     if lockoutSeconds > 0 {
                         let m = lockoutSeconds / 60
                         let s = lockoutSeconds % 60
                         Text(store.language == .vi ? String(format: "Tạm khóa %d:%02d", m, s) : String(format: "Locked %d:%02d", m, s))
-                            .font(.caption.weight(.bold))
+                            .font(.system(.footnote, design: .rounded).weight(.bold))
                             .foregroundStyle(BrandPalette.red)
                     } else if let err = errorMessage {
                         Text(err)
-                            .font(.caption.weight(.bold))
+                            .font(.system(.footnote, design: .rounded).weight(.semibold))
                             .foregroundStyle(BrandPalette.red)
+                    } else {
+                        Color.clear.frame(height: 16)
                     }
 
+                    // Native 3x4 Circular PIN Keypad
+                    VStack(spacing: 12) {
+                        ForEach([[1, 2, 3], [4, 5, 6], [7, 8, 9]], id: \.self) { row in
+                            HStack(spacing: 22) {
+                                ForEach(row, id: \.self) { digit in
+                                    pinKeypadButton(label: "\(digit)") {
+                                        appendDigit("\(digit)")
+                                    }
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 22) {
+                            // Bottom-left: Biometrics or Back (when confirming new PIN)
+                            if isCreatingPIN && isConfirmingNewPIN {
+                                Button {
+                                    HapticFeedback.selectionChanged()
+                                    confirmPinInput = ""
+                                    isConfirmingNewPIN = false
+                                    errorMessage = nil
+                                } label: {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 20, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 64, height: 64)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(store.language == .vi ? "Nhập lại bước trước" : "Go Back")
+                            } else if canUseBio {
+                                Button {
+                                    triggerBiometricUnlock()
+                                } label: {
+                                    Image(systemName: "faceid")
+                                        .font(.system(size: 24, weight: .medium))
+                                        .foregroundStyle(accent)
+                                        .frame(width: 64, height: 64)
+                                        .background(accent.opacity(0.10))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(ParentalSecurityVault.biometricLabel())
+                            } else {
+                                Color.clear.frame(width: 64, height: 64)
+                            }
+
+                            pinKeypadButton(label: "0") {
+                                appendDigit("0")
+                            }
+
+                            // Bottom-right: Delete
+                            Button {
+                                deleteLastDigit()
+                            } label: {
+                                Image(systemName: "delete.left.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(activeDigits.isEmpty ? Color(uiColor: .tertiaryLabel) : Color.primary)
+                                    .frame(width: 64, height: 64)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(TactileControlButtonStyle())
+                            .disabled(activeDigits.isEmpty || lockoutSeconds > 0)
+                            .accessibilityLabel(store.language == .vi ? "Xóa một số" : "Delete Digit")
+                        }
+                    }
+                    .disabled(lockoutSeconds > 0)
+                    .opacity(lockoutSeconds > 0 ? 0.45 : 1.0)
+
+                    // Primary Submit Button (Active as soon as 4..6 digits are entered)
                     Button {
                         handleSubmit()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "lock.open.fill")
-                            Text(isCreatingPIN ? (store.language == .vi ? "Lưu & Mở" : "Save") : (store.language == .vi ? "Mở khóa" : "Unlock"))
-                                .font(.system(.headline, design: .rounded).weight(.bold))
-                        }
-                        .frame(maxWidth: 210)
-                        .padding(.vertical, 5)
+                        Text(
+                            isCreatingPIN
+                                ? (isConfirmingNewPIN
+                                   ? (store.language == .vi ? "Lưu & Mở" : "Save & Unlock")
+                                   : (store.language == .vi ? "Tiếp tục" : "Continue"))
+                                : (store.language == .vi ? "Mở khóa" : "Unlock")
+                        )
+                        .font(.system(.headline, design: .rounded).weight(.bold))
+                        .frame(maxWidth: 256)
+                        .frame(height: 48)
+                        .background(activeDigits.count >= 4 && lockoutSeconds == 0 ? accent : Color(uiColor: .tertiarySystemFill))
+                        .foregroundStyle(activeDigits.count >= 4 && lockoutSeconds == 0 ? Color.white : Color(uiColor: .secondaryLabel))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(store.festiveTheme.accentColor)
-                    .clipShape(Capsule())
-                    .disabled(lockoutSeconds > 0)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .disabled(activeDigits.count < 4 || lockoutSeconds > 0)
 
-                    if !isCreatingPIN && store.biometricEnabled && ParentalSecurityVault.canUseBiometrics() {
+                    if canUseBio && lockoutSeconds > 0 {
                         Button {
-                            Task {
-                                let ok = await ParentalSecurityVault.authenticateBiometrics(
-                                    reason: store.language == .vi ? "Mở Chế độ Phụ huynh Bắp Bơ TV" : "Unlock Parent Mode"
-                                )
-                                if ok { onUnlock() }
-                            }
+                            triggerBiometricUnlock()
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "faceid")
-                                Text(
-                                    lockoutSeconds > 0
-                                        ? (store.language == .vi ? "Quên PIN? Mở bằng \(ParentalSecurityVault.biometricLabel())" : "Forgot PIN? Use \(ParentalSecurityVault.biometricLabel())")
-                                        : ParentalSecurityVault.biometricLabel()
-                                )
-                                .font(.system(.subheadline, design: .rounded).weight(.bold))
-                            }
-                            .padding(.horizontal, 18)
+                            Label(
+                                store.language == .vi
+                                    ? "Quên PIN? Mở bằng \(ParentalSecurityVault.biometricLabel())"
+                                    : "Forgot PIN? Use \(ParentalSecurityVault.biometricLabel())",
+                                systemImage: "faceid"
+                            )
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 10)
                             .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .clipShape(Capsule())
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileControlButtonStyle())
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(24)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .task(id: lockoutSeconds > 0) {
@@ -117,10 +221,7 @@ struct ParentAuthGateSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
+                    Button(store.language == .vi ? "Đóng" : "Close") { dismiss() }
                 }
             }
         }
@@ -128,24 +229,79 @@ struct ParentAuthGateSheet: View {
         .onAppear {
             pinInput = ""
             confirmPinInput = ""
+            isConfirmingNewPIN = false
             errorMessage = nil
             isCreatingPIN = !ParentalSecurityVault.hasPIN
             lockoutSeconds = ParentalSecurityVault.remainingLockoutSeconds()
         }
     }
 
+    private func pinKeypadButton(label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(.title2, design: .rounded).weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 64, height: 64)
+                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(Circle())
+        }
+        .buttonStyle(TactileControlButtonStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func appendDigit(_ digit: String) {
+        guard lockoutSeconds == 0 else { return }
+        HapticFeedback.selectionChanged()
+        errorMessage = nil
+        if isCreatingPIN && isConfirmingNewPIN {
+            guard confirmPinInput.count < 6 else { return }
+            confirmPinInput.append(digit)
+        } else {
+            guard pinInput.count < 6 else { return }
+            pinInput.append(digit)
+        }
+    }
+
+    private func deleteLastDigit() {
+        HapticFeedback.selectionChanged()
+        if isCreatingPIN && isConfirmingNewPIN {
+            if !confirmPinInput.isEmpty { confirmPinInput.removeLast() }
+        } else {
+            if !pinInput.isEmpty { pinInput.removeLast() }
+        }
+    }
+
+    private func triggerBiometricUnlock() {
+        Task {
+            let ok = await ParentalSecurityVault.authenticateBiometrics(
+                reason: store.language == .vi ? "Mở Chế độ Phụ huynh Bắp Bơ TV" : "Unlock Parent Mode"
+            )
+            if ok { onUnlock() }
+        }
+    }
+
     private func handleSubmit() {
         errorMessage = nil
         if isCreatingPIN {
-            guard pinInput.count >= 4, pinInput.count <= 6, pinInput.allSatisfy({ $0.isNumber }) else {
-                errorMessage = store.language == .vi ? "Cần 4–6 chữ số" : "4–6 digits required"
+            if !isConfirmingNewPIN {
+                guard pinInput.count >= 4, pinInput.count <= 6, pinInput.allSatisfy({ $0.isNumber }) else {
+                    errorMessage = store.language == .vi ? "Cần 4–6 chữ số" : "4–6 digits required"
+                    return
+                }
+                HapticFeedback.selectionChanged()
+                confirmPinInput = ""
+                isConfirmingNewPIN = true
                 return
             }
             guard pinInput == confirmPinInput else {
-                errorMessage = store.language == .vi ? "PIN chưa khớp" : "PIN mismatch"
+                confirmPinInput = ""
+                errorMessage = store.language == .vi ? "Mã PIN xác nhận chưa khớp" : "PIN confirmation mismatch"
                 return
             }
-            if ParentalSecurityVault.savePIN(pinInput) { store.notifyParentalPINChanged(); onUnlock() }
+            if ParentalSecurityVault.savePIN(pinInput) {
+                store.notifyParentalPINChanged()
+                onUnlock()
+            }
         } else {
             switch ParentalSecurityVault.verifyPINWithLockout(pinInput) {
             case .success:
@@ -211,48 +367,23 @@ struct ParentDashboardSheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                // Visual 4-Icon Segmented Navigation Bar
-                HStack(spacing: 8) {
+                // Native iOS Segmented Control (Clean, Familiar & Space-Efficient)
+                Picker("", selection: $selectedSection) {
                     ForEach(ParentSectionTab.allCases) { tab in
-                        let active = selectedSection == tab
-                        Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
-                                selectedSection = tab
+                        let labelText: String = {
+                            if tab == .videos && !store.pendingVideos.isEmpty {
+                                return "\(tab.title(lang: store.language)) (\(store.pendingVideos.count))"
                             }
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                VStack(spacing: 4) {
-                                    Image(systemName: tab.iconName)
-                                        .font(.system(size: 17, weight: .bold))
-                                    Text(tab.title(lang: store.language))
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                .foregroundStyle(active ? .white : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                                if tab == .videos && !store.pendingVideos.isEmpty {
-                                    Text("\(store.pendingVideos.count)")
-                                        .font(.system(size: 10, weight: .black, design: .rounded))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(active ? Color.white : BrandPalette.red)
-                                        .foregroundStyle(active ? accent : Color.white)
-                                        .clipShape(Capsule())
-                                        .offset(x: -5, y: 4)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
+                            return tab.title(lang: store.language)
+                        }()
+                        Text(labelText).tag(tab)
                     }
                 }
+                .pickerStyle(.segmented)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Color(uiColor: .systemBackground))
-                .overlay(Divider().opacity(0.4), alignment: .bottom)
+                .overlay(Divider().opacity(0.45), alignment: .bottom)
 
                 Group {
                     switch selectedSection {
@@ -285,6 +416,7 @@ struct ParentDashboardSheet: View {
                                     .foregroundStyle(accent)
                             }
                         }
+                        .accessibilityLabel(store.language == .vi ? "Đồng bộ tất cả kênh" : "Sync All Channels")
 
                         Button {
                             withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
@@ -850,13 +982,15 @@ private struct ParentChannelsManagerView: View {
     private func iconCircleBtn(_ icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(tint)
-                .frame(width: 30, height: 30)
+                .frame(width: 34, height: 34)
                 .background(tint.opacity(0.12))
                 .clipShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileControlButtonStyle())
     }
 
     private func triggerLiveSearch(immediate: Bool) {
@@ -1367,7 +1501,7 @@ private struct ChannelPlaylistPickerSheet: View {
                         .padding(.vertical, 12)
                         .background(Color.purple)
                         .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(isSavingSelection)
@@ -1462,7 +1596,7 @@ private struct ChannelPlaylistPickerSheet: View {
                         .padding(.vertical, 11)
                         .background(manualKind == 1 ? Color.purple : accent)
                         .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(isAddingManual || manualInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1488,7 +1622,7 @@ private struct ChannelPlaylistPickerSheet: View {
             .padding(.vertical, 8)
             .background(selected ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
             .foregroundStyle(selected ? .white : .primary)
-            .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1650,28 +1784,34 @@ private struct ChannelReorderSheet: View {
                                     withAnimation { store.moveChannel(ch, by: -1) }
                                 } label: {
                                     Image(systemName: "chevron.up")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(index == 0 ? Color.secondary.opacity(0.35) : .primary)
-                                        .frame(width: 28, height: 28)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(index == 0 ? Color.secondary.opacity(0.35) : Color.primary)
+                                        .frame(width: 32, height: 32)
                                         .background(Color(uiColor: .secondarySystemFill))
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
                                 .disabled(index == 0)
+                                .accessibilityLabel(store.language == .vi ? "Đưa lên trên" : "Move Up")
 
                                 Button {
                                     HapticFeedback.selectionChanged()
                                     withAnimation { store.moveChannel(ch, by: 1) }
                                 } label: {
                                     Image(systemName: "chevron.down")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(index == store.channels.count - 1 ? Color.secondary.opacity(0.35) : .primary)
-                                        .frame(width: 28, height: 28)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(index == store.channels.count - 1 ? Color.secondary.opacity(0.35) : Color.primary)
+                                        .frame(width: 32, height: 32)
                                         .background(Color(uiColor: .secondarySystemFill))
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
                                 .disabled(index == store.channels.count - 1)
+                                .accessibilityLabel(store.language == .vi ? "Đưa xuống dưới" : "Move Down")
                             }
                         }
                         .padding(.vertical, 3)
@@ -1715,7 +1855,7 @@ private struct ChannelReorderSheet: View {
             .padding(.vertical, 7)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
             .foregroundStyle(.primary)
-            .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1787,9 +1927,9 @@ private struct ParentVideosManagerView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
                 .background(Color(uiColor: .systemBackground))
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
                 // 1. Horizontal Channel Filter Strip
                 if !store.channels.isEmpty {
@@ -1884,7 +2024,7 @@ private struct ParentVideosManagerView: View {
                             store.recategorizeAllVideos()
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
+                                Image(systemName: "tag.fill")
                                 Text(store.language == .vi ? "Phân loại" : "Auto-Tag")
                             }
                             .font(.caption.weight(.bold))
@@ -1947,7 +2087,7 @@ private struct ParentVideosManagerView: View {
                                     .padding(.vertical, 8)
                                     .background(manualAddType == 1 ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(manualAddType == 1 ? .white : .primary)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
@@ -1960,7 +2100,7 @@ private struct ParentVideosManagerView: View {
                                     .padding(.vertical, 8)
                                     .background(manualAddType == 0 ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(manualAddType == 0 ? .white : .primary)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -2144,26 +2284,32 @@ private struct ParentVideosManagerView: View {
                                             store.setVideoStatus(vid, status: .approved)
                                         } label: {
                                             Image(systemName: "checkmark")
-                                                .font(.system(size: 12, weight: .black))
+                                                .font(.system(size: 13, weight: .black))
                                                 .foregroundStyle(.white)
-                                                .frame(width: 30, height: 30)
+                                                .frame(width: 34, height: 34)
                                                 .background(Color.green)
                                                 .clipShape(Circle())
+                                                .frame(width: 44, height: 44)
+                                                .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(TactileControlButtonStyle())
+                                        .accessibilityLabel(store.language == .vi ? "Duyệt video" : "Approve Video")
                                     }
                                     if vid.status != .blocked {
                                         Button {
                                             store.setVideoStatus(vid, status: .blocked)
                                         } label: {
                                             Image(systemName: "hand.raised.fill")
-                                                .font(.system(size: 12, weight: .bold))
+                                                .font(.system(size: 13, weight: .bold))
                                                 .foregroundStyle(BrandPalette.red)
-                                                .frame(width: 30, height: 30)
+                                                .frame(width: 34, height: 34)
                                                 .background(BrandPalette.red.opacity(0.12))
                                                 .clipShape(Circle())
+                                                .frame(width: 44, height: 44)
+                                                .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(TactileControlButtonStyle())
+                                        .accessibilityLabel(store.language == .vi ? "Chặn video" : "Block Video")
                                     }
                                 }
                             }
@@ -2189,7 +2335,7 @@ private struct ParentVideosManagerView: View {
                                 .padding(.vertical, 10)
                                 .background(Color(uiColor: .systemBackground))
                                 .foregroundStyle(accent)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -2219,7 +2365,7 @@ private struct ParentVideosManagerView: View {
                 .padding(.vertical, 8)
                 .background(active ? accent : Color(uiColor: .systemBackground))
                 .foregroundStyle(active ? .white : .primary)
-                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -2423,7 +2569,7 @@ private struct ParentKidsTimeView: View {
                                     .padding(.vertical, 8)
                                     .background(selected ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(selected ? .white : .primary)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -2439,7 +2585,7 @@ private struct ParentKidsTimeView: View {
                                 .padding(.vertical, 9)
                                 .background(Color.green.opacity(0.14))
                                 .foregroundStyle(.green)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
@@ -2452,7 +2598,7 @@ private struct ParentKidsTimeView: View {
                                 .padding(.vertical, 9)
                                 .background(BrandPalette.blue.opacity(0.14))
                                 .foregroundStyle(BrandPalette.blue)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
@@ -2461,13 +2607,15 @@ private struct ParentKidsTimeView: View {
                                 store.deleteChild(store.activeChild)
                             } label: {
                                 Image(systemName: "trash.fill")
-                                    .font(.caption.weight(.bold))
-                                    .frame(width: 38, height: 34)
+                                    .font(.subheadline.weight(.bold))
+                                    .frame(width: 44, height: 38)
                                     .background(BrandPalette.red.opacity(0.14))
                                     .foregroundStyle(BrandPalette.red)
-                                    .clipShape(Capsule())
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Xóa hồ sơ bé" : "Delete Child Profile")
                         }
                     }
 
@@ -2598,24 +2746,30 @@ private struct ParentKidsTimeView: View {
             Spacer()
             Button { onStep(-1) } label: {
                 Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 26, height: 26)
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 32, height: 32)
                     .background(Color(uiColor: .systemBackground))
                     .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
             .disabled(!canDec)
             .opacity(canDec ? 1 : 0.35)
+            .accessibilityLabel("Giảm 1 giờ")
 
             Button { onStep(1) } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 26, height: 26)
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 32, height: 32)
                     .background(Color(uiColor: .systemBackground))
                     .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
             .disabled(!canInc)
+            .accessibilityLabel("Tăng 1 giờ")
             .opacity(canInc ? 1 : 0.35)
         }
         .padding(.horizontal, 10)
@@ -2827,7 +2981,7 @@ private struct ParentThemesAndSettingsView: View {
                                     .padding(.vertical, 8)
                                     .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(active ? .white : .primary)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -2964,13 +3118,16 @@ private struct ParentThemesAndSettingsView: View {
                                     saveFamilyIdentity()
                                 } label: {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 12, weight: .black))
+                                        .font(.system(size: 13, weight: .black))
                                         .foregroundStyle(.white)
-                                        .frame(width: 28, height: 28)
+                                        .frame(width: 34, height: 34)
                                         .background(accent)
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(store.language == .vi ? "Lưu mã gia đình" : "Save Family Code")
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
@@ -3003,7 +3160,7 @@ private struct ParentThemesAndSettingsView: View {
                                     .padding(.vertical, 9)
                                     .background(accent)
                                     .foregroundStyle(.white)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
@@ -3031,7 +3188,7 @@ private struct ParentThemesAndSettingsView: View {
                                     .padding(.vertical, 9)
                                     .background(BrandPalette.blue.opacity(0.14))
                                     .foregroundStyle(BrandPalette.blue)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
@@ -3046,7 +3203,7 @@ private struct ParentThemesAndSettingsView: View {
                                     .padding(.vertical, 9)
                                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                                     .foregroundStyle(.primary)
-                                    .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -3151,7 +3308,7 @@ private struct ParentThemesAndSettingsView: View {
                                         .padding(.vertical, 8)
                                         .background(BrandPalette.blue)
                                         .foregroundStyle(.white)
-                                        .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isTestingCloud)
@@ -3258,7 +3415,7 @@ private struct ParentThemesAndSettingsView: View {
                                         .padding(.vertical, 7)
                                         .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
                                         .foregroundStyle(active ? .white : .primary)
-                                        .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -3274,7 +3431,7 @@ private struct ParentThemesAndSettingsView: View {
                             store.saveToDisk()
                         }
                     )) {
-                        Label(store.language == .vi ? "Tự phân loại" : "Auto-Categorize", systemImage: "sparkles")
+                        Label(store.language == .vi ? "Tự phân loại" : "Auto-Categorize", systemImage: "tag.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     }
                     .tint(accent)
@@ -3327,7 +3484,7 @@ private struct ParentThemesAndSettingsView: View {
                                 .padding(.vertical, 9)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .foregroundStyle(.primary)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
@@ -3340,7 +3497,7 @@ private struct ParentThemesAndSettingsView: View {
                                 .padding(.vertical, 9)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .foregroundStyle(.primary)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
@@ -3354,7 +3511,7 @@ private struct ParentThemesAndSettingsView: View {
                                 .padding(.vertical, 9)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .foregroundStyle(.primary)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }

@@ -321,6 +321,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         availableQualities = []
         availableCaptionTracks = []
         lastSavedProgressSecond = -10
+
+        // Increment sequence BEFORE scheduling safety timer so expectedSeq matches activePlaySeq!
+        activePlaySeq += 1
+        didFallbackBootForCurrentSeq = false
+        let reqSeq = activePlaySeq
         scheduleLoadingSafetyDismiss()
         fetchCaptionTracksFromYouTube(for: videoId)
 
@@ -329,22 +334,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             ensureWebViewAttached(to: vp)
         }
 
-        activePlaySeq += 1
-        didFallbackBootForCurrentSeq = false
-        let reqSeq = activePlaySeq
-
-        if isPlayerReady {
-            let canInstantStartCued = (videoId == warmedSeedVideoID && currentVideoID == videoId && safeStart == 0)
-            currentVideoID = videoId
+        // Fast-path ONLY if tapping the exact pre-warmed seed video at t=0; EVERY episode switch reloads a 100% clean iframe!
+        let matchesWarmedSeed = (!warmedSeedVideoID.isEmpty && videoId == warmedSeedVideoID && currentVideoID == videoId && safeStart == 0)
+        if matchesWarmedSeed && isPlayerReady {
             warmedSeedVideoID = ""
             pendingPlayRequest = nil
-
-            let js: String
-            if canInstantStartCued {
-                js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued('\(videoId)', \(reqSeq)); true; } else { false; }"
-            } else {
-                js = "if (typeof window.bapBoLoadVideo === 'function') { window.bapBoLoadVideo('\(videoId)', \(safeStart), \(reqSeq)); true; } else { false; }"
-            }
+            let js = "if (typeof window.bapBoStartCued === 'function') { window.bapBoStartCued('\(videoId)', \(reqSeq)); true; } else { false; }"
             wv.evaluateJavaScript(js) { [weak self] result, error in
                 Task { @MainActor [weak self] in
                     guard let self = self, self.activePlaySeq == reqSeq else { return }
@@ -354,13 +349,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     }
                 }
             }
-        } else if isEngineBooted {
+        } else if matchesWarmedSeed && isEngineBooted {
             pendingPlayRequest = (videoId, safeStart)
-            currentVideoID = videoId
-            if videoId == warmedSeedVideoID && safeStart == 0 {
-                wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)', \(reqSeq)); }", completionHandler: nil)
-            }
+            wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)', \(reqSeq)); }", completionHandler: nil)
         } else {
+            // Direct Clean Iframe Reload: zero JS switch stalls, zero wrong-video playback, zero stale state!
             pendingPlayRequest = nil
             bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
         }
@@ -387,12 +380,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isStartingPlayback = false
         playbackError = false
 
-        webView?.evaluateJavaScript(
-            "if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
-            completionHandler: nil
-        )
-        if let host = warmupHost, webView != nil, activeViewport == nil {
-            ensureWebViewAttached(to: host)
+        isEngineBooted = false
+        isPlayerReady = false
+        currentVideoID = ""
+        warmedSeedVideoID = ""
+
+        if let wv = webView {
+            wv.evaluateJavaScript(
+                "if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
+                completionHandler: nil
+            )
+            wv.stopLoading()
+            wv.loadHTMLString("<!DOCTYPE html><html><body style='margin:0;background:#000'></body></html>", baseURL: Self.containerURL)
+            if let host = warmupHost, activeViewport == nil {
+                ensureWebViewAttached(to: host)
+            }
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -668,8 +670,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     private func bootEngine(videoId: String, startSeconds: Int, autoplay: Bool) {
         let wv = ensureWebView()
+        wv.stopLoading()
         isEngineBooted = true
         isPlayerReady = false
+        pendingPlayRequest = nil
         currentVideoID = videoId
         warmedSeedVideoID = autoplay ? "" : videoId
 
@@ -827,20 +831,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             function attemptPlay(allowMutedFallback) {
               if (!player || hasStartedPlaying) return;
 
-              // CRITICAL GUARD: Never call playVideo() while YouTube is still holding the PREVIOUS video!
+              // CRITICAL GUARD: Never call playVideo() on a mismatched video — request immediate clean iframe reboot!
               var loadedId = getLoadedVideoId();
               if (targetVideoId && loadedId && loadedId !== targetVideoId) {
-                switchAttempts++;
-                if (switchAttempts >= 3) {
-                  clearRetryTimers();
-                  postMsg({ type: 'switchMismatch', videoId: targetVideoId });
-                  return;
-                }
-                try {
-                  if (typeof player.loadVideoById === 'function') {
-                    player.loadVideoById({ videoId: targetVideoId, startSeconds: pendingStartSeconds || 0 });
-                  }
-                } catch (e) {}
+                clearRetryTimers();
+                postMsg({ type: 'switchMismatch', videoId: targetVideoId });
                 return;
               }
               if (!isTargetVideoActive()) {
@@ -923,33 +918,6 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               if (!player) return;
               startProgressPolling();
               scheduleFastAutoplayWatchdog(0);
-            };
-
-            window.bapBoLoadVideo = function(vid, startSec, seq) {
-              targetVideoId = vid;
-              pendingStartSeconds = startSec || 0;
-              if (typeof seq === 'number') playRequestSeq = seq;
-              shouldAutoplayOnReady = true;
-              switchGuardUntil = Date.now() + 450;
-              switchAttempts = 0;
-              appliedPrefsVideoId = '';
-              bufferingStreak = 0;
-              stallRecoveryUsed = false;
-              lastReportedSec = -1;
-              lastReportedState = -99;
-              lastTickTimeVal = -1;
-              if (player && typeof player.loadVideoById === 'function') {
-                clearRetryTimers();
-                hasStartedPlaying = false;
-                usedMutedFallback = false;
-                try {
-                  if (typeof player.unMute === 'function') player.unMute();
-                  if (typeof player.setVolume === 'function') player.setVolume(100);
-                } catch (e) {}
-                player.loadVideoById({ videoId: vid, startSeconds: pendingStartSeconds });
-                startProgressPolling();
-                scheduleFastAutoplayWatchdog(360);
-              }
             };
 
             window.bapBoForcePlay = function() {
@@ -1210,14 +1178,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   },
                   onStateChange: function(e) {
                     if (!isTargetVideoActive()) {
-                      // If the PREVIOUS video somehow started playing during a switch, re-command loadVideoById immediately!
                       var wrongId = getLoadedVideoId();
                       if (e.data === 1 && targetVideoId && wrongId && wrongId !== targetVideoId) {
-                        try {
-                          if (typeof player.loadVideoById === 'function') {
-                            player.loadVideoById({ videoId: targetVideoId, startSeconds: pendingStartSeconds || 0 });
-                          }
-                        } catch (err) {}
+                        clearRetryTimers();
+                        postMsg({ type: 'switchMismatch', videoId: targetVideoId });
                       }
                       return;
                     }
@@ -2067,45 +2031,49 @@ private struct NativePlayerScrubberBar: View {
             }
             .frame(height: 22)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 2) {
                 Text("\(Self.formatTime(displayCurrent)) / \(Self.formatTime(timeline.duration))")
-                    .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(.caption2, design: .rounded).weight(.bold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.95))
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                // Quality / Resolution Pill Button
+                // Quality / Resolution Button (44pt min hit height)
                 Button(action: onOpenQuality) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 11, weight: .bold))
                         Text(qualityBadgeText)
-                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .font(.system(.caption2, design: .rounded).weight(.heavy))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
-                    .frame(height: 36)
-                    .background(Color.black.opacity(0.42))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-                    .clipShape(Capsule())
+                    .frame(height: 34)
+                    .background(Color.black.opacity(0.44))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel("Độ phân giải video: \(qualityBadgeText)")
 
-                // Captions / Subtitles Button (Opens Captions Panel with On/Off, Language & Size)
+                // Captions / Subtitles Button (44x44pt hit target)
                 Button(action: onOpenCaptions) {
                     Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(captionsEnabled ? accent : .white.opacity(0.92))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(captionsEnabled ? Color.white.opacity(0.18) : Color.black.opacity(0.36))
                         .overlay(Circle().stroke(captionsEnabled ? accent.opacity(0.75) : Color.white.opacity(0.18), lineWidth: 0.9))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(captionsEnabled ? "Chú thích đang bật" : "Chú thích video")
 
-                // Child Touch Lock Button (Prevents Accidental Taps by Toddlers)
+                // Child Touch Lock Button (44x44pt hit target)
                 Button(action: onLockScreen) {
                     Image(systemName: "lock.open.fill")
                         .font(.system(size: 14, weight: .bold))
@@ -2113,33 +2081,39 @@ private struct NativePlayerScrubberBar: View {
                         .frame(width: 34, height: 34)
                         .background(Color.black.opacity(0.36))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel("Khóa cảm ứng màn hình")
 
-                // Mute / Unmute Button
+                // Mute / Unmute Button (44x44pt hit target)
                 Button(action: onToggleMute) {
                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(isMuted ? accent : .white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(Color.black.opacity(0.36))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(isMuted ? "Bật tiếng" : "Tắt tiếng")
 
-                // Portrait <-> Landscape Fullscreen Button
+                // Portrait <-> Landscape Fullscreen Button (44x44pt hit target)
                 Button(action: onToggleOrientation) {
                     Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(Color.black.opacity(0.44))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(isLandscape ? "Thu nhỏ toàn màn hình" : "Xem toàn màn hình")
             }
         }
         .padding(.horizontal, hPad)
@@ -2589,66 +2563,73 @@ struct KidsPlayerOverlay: View {
                 expandFromMiniPlayer()
             }
 
-            VStack {
+            VStack(spacing: 0) {
                 HStack {
-                    // Expand Icon Hint (Top-Left)
+                    // Expand Button (44x44pt hit target)
                     Button {
                         expandFromMiniPlayer()
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(Color.black.opacity(0.55))
+                            .frame(width: 28, height: 28)
+                            .background(Color.black.opacity(0.58))
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Mở rộng trình phát" : "Expand Player")
 
                     Spacer()
 
-                    // Close Mini-Player Button (Top-Right)
+                    // Close Mini-Player Button (44x44pt hit target)
                     Button {
                         HapticFeedback.impactLight()
                         miniPlayerDrag = .zero
                         store.closePlayer()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .black))
+                            .font(.system(size: 11, weight: .black))
                             .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(Color.black.opacity(0.62))
+                            .frame(width: 28, height: 28)
+                            .background(Color.black.opacity(0.64))
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Đóng trình phát" : "Close Player")
                 }
-                .padding(6)
 
-                Spacer()
+                Spacer(minLength: 0)
 
-                HStack(spacing: 6) {
-                    // Play / Pause Directly on Mini-Player
+                HStack(spacing: 2) {
+                    // Play / Pause Directly on Mini-Player (44x44pt hit target)
                     Button {
                         HapticFeedback.impactLight()
                         engine.togglePlayPause()
                     } label: {
                         Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 12, weight: .black))
+                            .font(.system(size: 13, weight: .black))
                             .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Color.black.opacity(0.62))
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.64))
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(engine.isPlaying ? (store.language == .vi ? "Tạm dừng" : "Pause") : (store.language == .vi ? "Phát tiếp" : "Play"))
 
                     Text(video.title)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .font(.system(.caption2, design: .rounded).weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .padding(.trailing, 8)
 
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
             }
         }
         .simultaneousGesture(
@@ -2843,21 +2824,24 @@ struct KidsPlayerOverlay: View {
     // MARK: - Portrait Chrome & Vertical Related List
 
     private var portraitTopBar: some View {
-        HStack(spacing: 8) {
-            // Minimize to Corner Mini-Player Button (Chevron Down like YouTube!)
+        HStack(spacing: 4) {
+            // Minimize to Corner Mini-Player Button (44x44pt hit target)
             Button {
                 minimizeToCorner()
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 14, weight: .black))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
+            .accessibilityLabel(store.language == .vi ? "Thu nhỏ trình phát" : "Minimize Player")
 
-            // Close Player Completely
+            // Close Player Completely (44pt height hit target)
             Button {
                 store.closePlayer()
             } label: {
@@ -2868,12 +2852,14 @@ struct KidsPlayerOverlay: View {
                         .font(.system(.subheadline, design: .rounded).weight(.bold))
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .frame(height: 36)
                 .background(Color.white.opacity(0.14))
                 .foregroundStyle(.white)
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
 
             Spacer()
 
@@ -2894,18 +2880,22 @@ struct KidsPlayerOverlay: View {
             .clipShape(Capsule())
 
             Button {
+                HapticFeedback.selectionChanged()
                 store.toggleFavorite(video)
             } label: {
                 Image(systemName: store.isFavorite(video.id) ? "heart.fill" : "heart")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(store.isFavorite(video.id) ? accent : .white)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
+            .accessibilityLabel(store.isFavorite(video.id) ? (store.language == .vi ? "Bỏ yêu thích" : "Remove Favorite") : (store.language == .vi ? "Yêu thích video" : "Favorite Video"))
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 10)
     }
 
     private var unmutePillButton: some View {
