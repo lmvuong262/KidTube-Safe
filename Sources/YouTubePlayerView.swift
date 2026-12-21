@@ -790,10 +790,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     var d = Number(player.getDuration() || 0);
                     var st = (typeof player.getPlayerState === 'function') ? player.getPlayerState() : -1;
 
-                    // Automatic Buffering Stall Recovery: break 4s+ WebKit HLS/DASH stall cleanly
-                    if (st === 3 && Math.abs(t - lastTickTimeVal) < 0.05) {
+                    var prevTickTime = lastTickTimeVal;
+                    // Automatic Buffering Stall Recovery: break ~3.5s+ WebKit HLS/DASH stall cleanly
+                    if (st === 3 && prevTickTime >= 0 && Math.abs(t - prevTickTime) < 0.05) {
                       bufferingStreak++;
-                      if (bufferingStreak >= 4 && !stallRecoveryUsed) {
+                      if (bufferingStreak >= 7 && !stallRecoveryUsed) {
                         stallRecoveryUsed = true;
                         bufferingStreak = 0;
                         try {
@@ -807,7 +808,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     lastTickTimeVal = t;
 
                     var secFloor = Math.floor(t);
-                    var movedForward = (t > lastTickTimeVal + 0.08);
+                    var movedForward = (prevTickTime >= 0 && t > prevTickTime + 0.08);
                     if (secFloor !== lastReportedSec || st !== lastReportedState || (movedForward && lastReportedState === 3)) {
                       lastReportedSec = secFloor;
                       lastReportedState = st;
@@ -889,6 +890,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               stallRecoveryUsed = false;
               lastReportedSec = -1;
               lastReportedState = -99;
+              lastTickTimeVal = -1;
               if (!player) return;
               startProgressPolling();
               scheduleFastAutoplayWatchdog(0);
@@ -898,11 +900,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               targetVideoId = vid;
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
-              switchGuardUntil = Date.now() + 300;
+              switchGuardUntil = Date.now() + 450;
               bufferingStreak = 0;
               stallRecoveryUsed = false;
               lastReportedSec = -1;
               lastReportedState = -99;
+              lastTickTimeVal = -1;
               if (player && typeof player.loadVideoById === 'function') {
                 clearRetryTimers();
                 hasStartedPlaying = false;
@@ -2187,6 +2190,7 @@ struct KidsPlayerOverlay: View {
 
         let activeCornerRadius: CGFloat = isMinimized ? 14 : (isLandscape ? 0 : dragProgress * 14)
         let expandedChromeOpacity: Double = isMinimized ? 0 : Double(max(0, 1.0 - dragProgress * 1.45))
+        let activeRelated = cachedRelatedVideos.filter { $0.id != video.id }
         let hudVisible = !isMinimized && !isScreenLocked && (showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering))
 
         ZStack(alignment: .topLeading) {
@@ -2199,7 +2203,7 @@ struct KidsPlayerOverlay: View {
 
                 if !isLandscape {
                     let bodyTop = topBarHeight + portraitPlayerHeight
-                    portraitBody(related: cachedRelatedVideos)
+                    portraitBody(related: activeRelated)
                         .frame(width: safeW, height: max(1, safeH - bodyTop), alignment: .top)
                         .clipped()
                         .offset(y: bodyTop)
@@ -2261,7 +2265,7 @@ struct KidsPlayerOverlay: View {
                             .onEnded { value in
                                 if isLandscape {
                                     guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
-                                    if value.translation.height < -32 && !cachedRelatedVideos.isEmpty {
+                                    if value.translation.height < -32 && !activeRelated.isEmpty {
                                         openLandscapeDrawer()
                                     } else if value.translation.height > 32 && showUpNextDrawer {
                                         closeLandscapeDrawer()
@@ -2368,7 +2372,7 @@ struct KidsPlayerOverlay: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                if !cachedRelatedVideos.isEmpty {
+                                if !activeRelated.isEmpty {
                                     Button {
                                         playNextRelated()
                                     } label: {
@@ -2393,7 +2397,7 @@ struct KidsPlayerOverlay: View {
                     if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer && !showSettingsPanel && minimizeDragY < 8 {
                         nativePlayerControlsHUD(
                             isLandscape: isLandscape,
-                            hasNext: !cachedRelatedVideos.isEmpty,
+                            hasNext: !activeRelated.isEmpty,
                             onNext: { playNextRelated() },
                             insets: safeAreaInsets
                         )
@@ -2421,7 +2425,7 @@ struct KidsPlayerOverlay: View {
             // 3. Landscape Fullscreen Top Bar + Swipe-Up Related Videos Drawer
             if !isMinimized && isLandscape {
                 landscapeFullscreenOverlay(
-                    related: cachedRelatedVideos,
+                    related: activeRelated,
                     showTopBar: (hudVisible || showUpNextDrawer) && !showSettingsPanel
                 )
                 .frame(width: safeW, height: safeH)
@@ -2480,14 +2484,20 @@ struct KidsPlayerOverlay: View {
         }
         .frame(width: safeW, height: safeH, alignment: .topLeading)
         .onAppear {
-            refreshRelatedVideos()
+            let current = store.activeVideo ?? video
+            openingRelatedId = nil
+            refreshRelatedVideos(for: current)
             wireEngineCallbacks()
-            startPlayback(for: video)
+            startPlayback(for: current)
         }
-        .onChange(of: video.id) { _ in
-            refreshRelatedVideos()
+        .onChange(of: video.id) { newVideoId in
+            let current = (store.activeVideo?.id == newVideoId ? store.activeVideo : nil)
+                ?? store.approvedVideosById[newVideoId]
+                ?? video
+            openingRelatedId = nil
+            refreshRelatedVideos(for: current)
             wireEngineCallbacks()
-            startPlayback(for: video)
+            startPlayback(for: current)
         }
         .onChange(of: isLandscape) { landscapeNow in
             if !landscapeNow {
@@ -2941,8 +2951,13 @@ struct KidsPlayerOverlay: View {
                             ForEach(related) { nextVid in
                                 let isOpening = (openingRelatedId == nextVid.id)
                                 Button {
-                                    openingRelatedId = nextVid.id
-                                    store.playVideo(nextVid)
+                                    if nextVid.id == store.activeVideo?.id {
+                                        openingRelatedId = nil
+                                        engine.play(videoId: nextVid.id, startSeconds: 0)
+                                    } else {
+                                        openingRelatedId = nextVid.id
+                                        store.playVideo(nextVid)
+                                    }
                                 } label: {
                                     HStack(spacing: 12) {
                                         Color(uiColor: .secondarySystemFill)
@@ -3656,12 +3671,12 @@ struct KidsPlayerOverlay: View {
 
     // MARK: - Helpers
 
-    private func refreshRelatedVideos() {
-        let pool = store.approvedVideosForActiveChild.filter { $0.id != video.id }
-        let currentCats = Set(video.categories)
+    private func refreshRelatedVideos(for targetVideo: ManagedVideo) {
+        let pool = store.approvedVideosForActiveChild.filter { $0.id != targetVideo.id }
+        let currentCats = Set(targetVideo.categories)
         let scored = pool.map { candidate -> (video: ManagedVideo, score: Int) in
             var score = 0
-            if candidate.channelId == video.channelId { score += 3 }
+            if candidate.channelId == targetVideo.channelId { score += 3 }
             if !currentCats.isDisjoint(with: candidate.categories) { score += 4 }
             return (candidate, score)
         }
@@ -3705,7 +3720,7 @@ struct KidsPlayerOverlay: View {
         }
         engine.onVideoEnded = { vid in
             store.updatePlaybackProgress(videoId: vid, positionSeconds: 0, completed: true)
-            playNextRelated()
+            playNextRelated(excludingId: vid)
         }
     }
 
@@ -3862,9 +3877,12 @@ struct KidsPlayerOverlay: View {
         }
     }
 
-    private func playNextRelated() {
-        if let first = cachedRelatedVideos.first {
+    private func playNextRelated(excludingId: String? = nil) {
+        let activeId = excludingId ?? store.activeVideo?.id ?? video.id
+        if let first = cachedRelatedVideos.first(where: { $0.id != activeId }) {
             store.playVideo(first)
+        } else if let current = store.activeVideo ?? store.approvedVideosById[activeId] {
+            store.playNextApprovedVideo(after: current)
         } else {
             store.playNextApprovedVideo(after: video)
         }

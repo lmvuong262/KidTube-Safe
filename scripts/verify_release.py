@@ -957,6 +957,25 @@ def main():
         "Cross-device missing-photo avatar fallback & automatic orphaned child photo cleanup verified",
         "Missing cross-device photo fallback or orphaned photo cleanup",
     )
+    check(
+        ".onChange(of: video.id) { newVideoId in" in player_src
+        and "refreshRelatedVideos(for: current)" in player_src
+        and "let activeRelated = cachedRelatedVideos.filter { $0.id != video.id }" in player_src
+        and "refreshRelatedVideos()" not in player_src,
+        "Zero stale self.video capture in .onChange(of: video.id) (fixes wrong-video-behind & stuck related list bug)",
+        "Stale self.video capture detected inside .onChange(of: video.id)!",
+    )
+    check(
+        "var prevTickTime = lastTickTimeVal;" in player_src
+        and "var movedForward = (prevTickTime >= 0 && t > prevTickTime + 0.08);" in player_src,
+        "JS progress ticker compares against prevTickTime before overwriting lastTickTimeVal",
+        "JS movedForward compares t against overwritten lastTickTimeVal!",
+    )
+    check(
+        "PersistentYouTubePlayerEngine.shared.ensurePlaying(videoId: video.id, startSeconds: activeResumeSeconds)" in store_src,
+        "KidsTubeStore.playVideo self-heals engine playback even on repeat tap of active video",
+        "Missing engine self-heal in KidsTubeStore.playVideo",
+    )
 
 
     # Summary

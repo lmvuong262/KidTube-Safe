@@ -836,6 +836,7 @@ final class KidsTubeStore: ObservableObject {
                     isPlayerMinimized = false
                 }
             }
+            PersistentYouTubePlayerEngine.shared.ensurePlaying(videoId: video.id, startSeconds: activeResumeSeconds)
             return
         }
 
