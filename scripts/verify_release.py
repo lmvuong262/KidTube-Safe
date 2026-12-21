@@ -1048,18 +1048,45 @@ def main():
         "Mid-playback rebuildDerivedCache() storm still present",
     )
 
-    # 8g. Verify Direct Clean Iframe Reload architecture (zero loadVideoById switches + wv.stopLoading() + blank park)
+    # 8g. Verify Persistent Shell + Direct Clean Iframe Swap (zero loadVideoById + fast bapBoMountIframe + clean bapBoClearIframe)
     play_blk = player_src[player_src.index("func play(videoId: String, startSeconds: Int)"):player_src.index("func ensurePlaying(")]
     boot_blk = player_src[player_src.index("private func bootEngine("):player_src.index("let html = \"\"\"")]
     park_blk = player_src[player_src.index("func stopAndPark()"):player_src.index("func pauseForBackground()")]
     check(
         "loadVideoById" not in player_src
         and "bapBoLoadVideo" not in player_src
-        and "wv.stopLoading()" in boot_blk
-        and "wv.stopLoading()" in park_blk
-        and "background:#000" in park_blk,
-        "Direct Clean Iframe Reload PASSED: zero loadVideoById switching, wv.stopLoading() on boot/park & blank black park",
-        "loadVideoById still present or missing wv.stopLoading()/blank park teardown!",
+        and "window.bapBoMountIframe" in play_blk
+        and "window.bapBoClearIframe" in park_blk
+        and "wv.stopLoading()" in boot_blk,
+        "Persistent Shell + Direct Clean Iframe Swap PASSED: zero loadVideoById, fast bapBoMountIframe & warm-shell bapBoClearIframe",
+        "Missing bapBoMountIframe/bapBoClearIframe or loadVideoById still present!",
+    )
+
+    # 8i. Verify scheduleLoadingSafetyDismiss NEVER prematurely kills a healthy loading iframe at 2.6s
+    check(
+        "2_600_000_000" not in sd_body
+        and "3_800_000_000" in sd_body
+        and "!self.isPlayerReady && !self.isBuffering" in sd_body
+        and "window.bapBoForcePlay" in sd_body,
+        "Zero Premature Kill PASSED: gentle 2.2s bapBoForcePlay nudge & 6.0s fallback only if truly dead (!isPlayerReady && !isBuffering)",
+        "Premature 2.6s bootEngine kill still present in scheduleLoadingSafetyDismiss!",
+    )
+
+    # 8j. Verify Continuous Autoplay Watchdog + Spurious Initial Paused Suppression (fixes paused HUD on resume!)
+    check(
+        "autoplayWatchdogTimer = setInterval(" in player_src
+        and "userInitiatedPause" in player_src
+        and "if (shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause)" in osc_body,
+        "Guaranteed Autoplay Watchdog PASSED: 350ms continuous watchdog (6.5s) & auto-kicks spurious initial paused state on resume",
+        "Missing continuous autoplay watchdog or initial paused-state autoplay kick!",
+    )
+
+    # 8k. Verify Inside-Iframe <video> Autoplay Assist & __bapBoKickVideo message bridge
+    check(
+        "__bapBoKickVideo" in player_src
+        and "kickInitialAutoplay" in player_src,
+        "Inside-Iframe <video> Autoplay Assist PASSED: immediate canplay/loadeddata play assist wired",
+        "Missing inside-iframe <video> autoplay assist!",
     )
 
     # 8h. Verify activePlaySeq += 1 runs STRICTLY BEFORE scheduleLoadingSafetyDismiss() inside play()

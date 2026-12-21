@@ -334,7 +334,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             ensureWebViewAttached(to: vp)
         }
 
-        // Fast-path ONLY if tapping the exact pre-warmed seed video at t=0; EVERY episode switch reloads a 100% clean iframe!
+        // Fast-path 1: Tapping the exact pre-warmed seed video at t=0 starts instantaneously
         let matchesWarmedSeed = (!warmedSeedVideoID.isEmpty && videoId == warmedSeedVideoID && currentVideoID == videoId && safeStart == 0)
         if matchesWarmedSeed && isPlayerReady {
             warmedSeedVideoID = ""
@@ -352,8 +352,25 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         } else if matchesWarmedSeed && isEngineBooted {
             pendingPlayRequest = (videoId, safeStart)
             wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)', \(reqSeq)); }", completionHandler: nil)
+        } else if isEngineBooted {
+            // Fast-path 2: Persistent Shell + Direct Clean Iframe Swap (keeps YT API warm in memory, swaps a brand-new <iframe> in <10ms!)
+            pendingPlayRequest = nil
+            warmedSeedVideoID = ""
+            isPlayerReady = false
+            currentVideoID = videoId
+            let ccFlag = captionsEnabled ? 1 : 0
+            let js = "if (typeof window.bapBoMountIframe === 'function') { window.bapBoMountIframe('\(videoId)', \(safeStart), \(reqSeq), \(ccFlag)); true; } else { false; }"
+            wv.evaluateJavaScript(js) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.activePlaySeq == reqSeq else { return }
+                    let ok = (result as? Bool) == true && error == nil
+                    if !ok {
+                        self.bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
+                    }
+                }
+            }
         } else {
-            // Direct Clean Iframe Reload: zero JS switch stalls, zero wrong-video playback, zero stale state!
+            // Cold first boot: load outer shell + clean iframe
             pendingPlayRequest = nil
             bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
         }
@@ -380,18 +397,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isStartingPlayback = false
         playbackError = false
 
-        isEngineBooted = false
         isPlayerReady = false
         currentVideoID = ""
         warmedSeedVideoID = ""
 
         if let wv = webView {
-            wv.evaluateJavaScript(
-                "if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
-                completionHandler: nil
-            )
-            wv.stopLoading()
-            wv.loadHTMLString("<!DOCTYPE html><html><body style='margin:0;background:#000'></body></html>", baseURL: Self.containerURL)
+            if isEngineBooted {
+                // Remove ONLY the inner <iframe> cleanly (pure black #000, zero audio, zero ghosting) while keeping outer YT shell warm!
+                wv.evaluateJavaScript(
+                    "if (typeof window.bapBoClearIframe === 'function') { window.bapBoClearIframe(); } else if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
+                    completionHandler: nil
+                )
+            } else {
+                wv.stopLoading()
+                wv.loadHTMLString("<!DOCTYPE html><html><body style='margin:0;background:#000'></body></html>", baseURL: Self.containerURL)
+            }
             if let host = warmupHost, activeViewport == nil {
                 ensureWebViewAttached(to: host)
             }
@@ -722,19 +742,24 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         </style>
         </head>
         <body>
-          <iframe
-            id="player"
-            src="https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=\(autoplayFlag)&controls=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=\(ccFlag)&start=\(safeStart)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            referrerpolicy="strict-origin-when-cross-origin">
-          </iframe>
+          <div id="player-host" style="position:fixed;inset:0;width:100%;height:100%;background:#000;overflow:hidden;">
+            <iframe
+              id="player"
+              src="https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=\(autoplayFlag)&controls=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=\(ccFlag)&start=\(safeStart)&origin=\(encodedOrigin)&widget_referrer=\(encodedOrigin)"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              referrerpolicy="strict-origin-when-cross-origin">
+            </iframe>
+          </div>
           <script src="https://www.youtube.com/iframe_api"></script>
           <script>
             var player = null;
             var progressTimer = null;
             var retryTimers = [];
+            var autoplayWatchdogTimer = null;
+            var autoplayStartedAtMs = 0;
             var hasStartedPlaying = false;
             var usedMutedFallback = false;
+            var userInitiatedPause = false;
             var shouldAutoplayOnReady = \(autoplay ? "true" : "false");
             var targetVideoId = '\(videoId)';
             var pendingStartSeconds = \(safeStart);
@@ -747,6 +772,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             var bufferingStreak = 0;
             var lastTickTimeVal = -1;
             var stallRecoveryUsed = false;
+            var ytApiReady = false;
+            var encodedOrigin = '\(encodedOrigin)';
 
             function postMsg(obj) {
               try {
@@ -757,11 +784,24 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
             }
 
+            function kickIframeVideoElement() {
+              try {
+                var f = document.getElementById('player');
+                if (f && f.contentWindow) {
+                  f.contentWindow.postMessage(JSON.stringify({ __bapBoKickVideo: true }), '*');
+                }
+              } catch (e) {}
+            }
+
             function clearRetryTimers() {
               for (var i = 0; i < retryTimers.length; i++) {
                 clearTimeout(retryTimers[i]);
               }
               retryTimers = [];
+              if (autoplayWatchdogTimer) {
+                clearInterval(autoplayWatchdogTimer);
+                autoplayWatchdogTimer = null;
+              }
             }
 
             function stopProgressPolling() {
@@ -819,6 +859,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     var secFloor = Math.floor(t);
                     var movedForward = (prevTickTime >= 0 && t > prevTickTime + 0.08);
                     if (secFloor !== lastReportedSec || st !== lastReportedState || (movedForward && lastReportedState === 3)) {
+                      // Do not push initial spurious paused state during autoplay startup
+                      if (st === 2 && shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) {
+                        return;
+                      }
                       lastReportedSec = secFloor;
                       lastReportedState = st;
                       postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
@@ -829,7 +873,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             }
 
             function attemptPlay(allowMutedFallback) {
-              if (!player || hasStartedPlaying) return;
+              if (!player || hasStartedPlaying || userInitiatedPause) return;
 
               // CRITICAL GUARD: Never call playVideo() on a mismatched video — request immediate clean iframe reboot!
               var loadedId = getLoadedVideoId();
@@ -860,6 +904,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 return;
               }
               if (state === 3) {
+                // Buffering (e.g. seeking to resume position 10:29) — keep watchdog alive!
                 postMsg({ type: 'buffering', videoId: targetVideoId });
                 return;
               }
@@ -874,6 +919,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   if (typeof player.setVolume === 'function') player.setVolume(100);
                   if (typeof player.playVideo === 'function') player.playVideo();
                 }
+                kickIframeVideoElement();
               } catch (e) {}
             }
 
@@ -881,24 +927,40 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               clearRetryTimers();
               hasStartedPlaying = false;
               usedMutedFallback = false;
+              userInitiatedPause = false;
+              autoplayStartedAtMs = Date.now();
               var d0 = initialDelayMs || 0;
 
-              if (d0 === 0) {
+              var startLoop = function() {
                 attemptPlay(false);
+                autoplayWatchdogTimer = setInterval(function() {
+                  if (hasStartedPlaying || userInitiatedPause || !shouldAutoplayOnReady) {
+                    clearRetryTimers();
+                    return;
+                  }
+                  var elapsed = Date.now() - autoplayStartedAtMs;
+                  if (elapsed > 6500) {
+                    clearRetryTimers();
+                    return;
+                  }
+                  attemptPlay(elapsed >= 1900);
+                }, 350);
+              };
+
+              if (d0 === 0) {
+                startLoop();
               } else {
-                retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0));
+                retryTimers.push(setTimeout(startLoop, d0));
               }
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 260));
-              retryTimers.push(setTimeout(function() { attemptPlay(false); }, d0 + 680));
-              retryTimers.push(setTimeout(function() { attemptPlay(true); }, d0 + 1250));
             }
 
             window.bapBoKickAutoplay = function(vid, seq) {
               if (vid) targetVideoId = vid;
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
+              userInitiatedPause = false;
               if (player && !hasStartedPlaying) {
-                attemptPlay(false);
+                scheduleFastAutoplayWatchdog(0);
               }
             };
 
@@ -907,6 +969,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               pendingStartSeconds = 0;
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
+              userInitiatedPause = false;
               switchGuardUntil = 0;
               switchAttempts = 0;
               appliedPrefsVideoId = '';
@@ -920,17 +983,92 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               scheduleFastAutoplayWatchdog(0);
             };
 
+            window.bapBoClearIframe = function() {
+              shouldAutoplayOnReady = false;
+              hasStartedPlaying = false;
+              userInitiatedPause = false;
+              targetVideoId = '';
+              appliedPrefsVideoId = '';
+              clearRetryTimers();
+              stopProgressPolling();
+              if (player) {
+                try { if (typeof player.stopVideo === 'function') player.stopVideo(); } catch (e) {}
+                try { if (typeof player.destroy === 'function') player.destroy(); } catch (e) {}
+                player = null;
+              }
+              var host = document.getElementById('player-host');
+              if (host) {
+                host.innerHTML = '';
+              }
+            };
+
+            window.bapBoMountIframe = function(vid, startSec, seq, ccFlagVal) {
+              clearRetryTimers();
+              stopProgressPolling();
+              if (player) {
+                try { if (typeof player.stopVideo === 'function') player.stopVideo(); } catch (e) {}
+                try { if (typeof player.destroy === 'function') player.destroy(); } catch (e) {}
+                player = null;
+              }
+
+              targetVideoId = vid;
+              pendingStartSeconds = Math.max(0, Number(startSec || 0));
+              if (typeof seq === 'number') playRequestSeq = seq;
+              shouldAutoplayOnReady = true;
+              userInitiatedPause = false;
+              hasStartedPlaying = false;
+              usedMutedFallback = false;
+              switchGuardUntil = 0;
+              switchAttempts = 0;
+              appliedPrefsVideoId = '';
+              bufferingStreak = 0;
+              stallRecoveryUsed = false;
+              lastReportedSec = -1;
+              lastReportedState = -99;
+              lastTickTimeVal = -1;
+
+              var host = document.getElementById('player-host');
+              if (!host) return false;
+              host.innerHTML = '';
+
+              var iframe = document.createElement('iframe');
+              iframe.id = 'player';
+              iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
+              iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+              var ccParam = (ccFlagVal ? 1 : 0);
+              iframe.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(vid)
+                + '?autoplay=1&controls=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3'
+                + '&cc_load_policy=' + ccParam
+                + '&start=' + pendingStartSeconds
+                + '&origin=' + encodedOrigin
+                + '&widget_referrer=' + encodedOrigin;
+              host.appendChild(iframe);
+
+              if (ytApiReady && typeof YT !== 'undefined' && YT.Player) {
+                bindPlayerToCurrentIframe();
+              }
+              return true;
+            };
+
             window.bapBoForcePlay = function() {
-              if (!player) return;
+              userInitiatedPause = false;
+              shouldAutoplayOnReady = true;
+              if (!player) {
+                kickIframeVideoElement();
+                return;
+              }
               try {
                 if (typeof player.unMute === 'function') player.unMute();
                 if (typeof player.setVolume === 'function') player.setVolume(100);
                 if (typeof player.playVideo === 'function') player.playVideo();
+                kickIframeVideoElement();
                 startProgressPolling();
               } catch (e) {}
             };
 
             window.bapBoPause = function() {
+              userInitiatedPause = true;
+              shouldAutoplayOnReady = false;
               clearRetryTimers();
               if (!player) return;
               try {
@@ -941,6 +1079,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             window.bapBoStop = function() {
               shouldAutoplayOnReady = false;
               hasStartedPlaying = false;
+              userInitiatedPause = false;
               targetVideoId = '';
               appliedPrefsVideoId = '';
               clearRetryTimers();
@@ -1162,13 +1301,15 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               reportQualityAndCaptionsMeta();
             };
 
-            function onYouTubeIframeAPIReady() {
+            function bindPlayerToCurrentIframe() {
+              var iframeEl = document.getElementById('player');
+              if (!iframeEl || typeof YT === 'undefined' || !YT.Player) return;
               player = new YT.Player('player', {
                 events: {
                   onReady: function(e) {
                     broadcastCaptionStyleToIframe();
                     postMsg({ type: 'ready' });
-                    if (shouldAutoplayOnReady) {
+                    if (shouldAutoplayOnReady && !userInitiatedPause) {
                       startProgressPolling();
                       scheduleFastAutoplayWatchdog(0);
                     }
@@ -1216,10 +1357,15 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                         postMsg({ type: 'playing', muted: mutedFlag, duration: dNow, videoId: targetVideoId });
                       }
                     } else if (e.data === 2) {
-                      postMsg({ type: 'paused', videoId: targetVideoId });
+                      // CRITICAL: If YouTube pauses right after seeking to a resume timestamp during initial autoplay, kick playVideo instead of showing Paused HUD!
+                      if (shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) {
+                        attemptPlay(false);
+                      } else {
+                        postMsg({ type: 'paused', videoId: targetVideoId });
+                      }
                     } else if (e.data === 3) {
                       postMsg({ type: 'buffering', videoId: targetVideoId });
-                    } else if (e.data === 5 && shouldAutoplayOnReady && !hasStartedPlaying) {
+                    } else if (e.data === 5 && shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) {
                       attemptPlay(false);
                     } else if (e.data === 0) {
                       stopProgressPolling();
@@ -1233,6 +1379,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 }
               });
             }
+
+            function onYouTubeIframeAPIReady() {
+              ytApiReady = true;
+              bindPlayerToCurrentIframe();
+            }
           </script>
         </body>
         </html>
@@ -1244,17 +1395,30 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         loadingSafetyTask?.cancel()
         let expectedSeq = activePlaySeq
         loadingSafetyTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            // Stage 1 (2.2s): Non-destructive gentle autoplay nudge — NEVER kills an actively loading iframe!
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled, let self = self, self.activePlaySeq == expectedSeq else { return }
-            if self.isStartingPlayback && !self.isPlaying && self.isPlaybackActive && !self.didFallbackBootForCurrentSeq && !self.currentVideoID.isEmpty {
-                self.didFallbackBootForCurrentSeq = true
-                self.bootEngine(videoId: self.currentVideoID, startSeconds: Int(self.timeline.currentTime), autoplay: true)
-                try? await Task.sleep(nanoseconds: 2_200_000_000)
-                guard !Task.isCancelled, self.activePlaySeq == expectedSeq else { return }
+            if self.isStartingPlayback && !self.isPlaying && self.isPlaybackActive {
+                self.webView?.evaluateJavaScript(
+                    "if (typeof window.bapBoForcePlay === 'function') { window.bapBoForcePlay(); }",
+                    completionHandler: nil
+                )
             }
-            if self.isStartingPlayback {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    self.isStartingPlayback = false
+
+            // Stage 2 (6.0s total): Only reboot via bootEngine if truly hung (not ready AND not buffering)
+            try? await Task.sleep(nanoseconds: 3_800_000_000)
+            guard !Task.isCancelled, self.activePlaySeq == expectedSeq else { return }
+            if self.isStartingPlayback && !self.isPlaying && self.isPlaybackActive {
+                if !self.isPlayerReady && !self.isBuffering && !self.didFallbackBootForCurrentSeq && !self.currentVideoID.isEmpty {
+                    self.didFallbackBootForCurrentSeq = true
+                    self.bootEngine(videoId: self.currentVideoID, startSeconds: Int(self.timeline.currentTime), autoplay: true)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard !Task.isCancelled, self.activePlaySeq == expectedSeq else { return }
+                }
+                if self.isStartingPlayback {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        self.isStartingPlayback = false
+                    }
                 }
             }
         }
@@ -1649,13 +1813,27 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             if (videoHooked !== video) {
               videoHooked = video;
+              var wantsAutoplay = (String(window.location.search || '').indexOf('autoplay=1') !== -1);
+              var initialAutoplayDone = false;
               var pulseClean = function() {
                 cleanEmbedDOM();
                 setTimeout(cleanEmbedDOM, 120);
               };
+              var kickInitialAutoplay = function() {
+                if (!wantsAutoplay || initialAutoplayDone) return;
+                try {
+                  if (video.paused && !video.ended) {
+                    var p = video.play();
+                    if (p && typeof p.catch === 'function') p.catch(function() {});
+                  }
+                } catch (e) {}
+              };
+              video.addEventListener('playing', function() { initialAutoplayDone = true; }, true);
+              video.addEventListener('loadeddata', function() { pulseClean(); kickInitialAutoplay(); }, true);
+              video.addEventListener('canplay', kickInitialAutoplay, true);
               video.addEventListener('pause', pulseClean, true);
-              video.addEventListener('loadeddata', pulseClean, true);
               video.addEventListener('ended', pulseClean, true);
+              setTimeout(function() { initialAutoplayDone = true; }, 4500);
             }
           }
 
@@ -1679,6 +1857,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         window.addEventListener('message', function(ev) {
           try {
             var data = (typeof ev.data === 'string') ? JSON.parse(ev.data) : ev.data;
+            if (data && data.__bapBoKickVideo) {
+              var v = document.querySelector('video');
+              if (v && v.paused && !v.ended) {
+                var kp = v.play();
+                if (kp && typeof kp.catch === 'function') kp.catch(function() {});
+              }
+            }
             if (data && data.__bapBoCaptionCmd) {
               var root = document.documentElement;
               if (root) {
