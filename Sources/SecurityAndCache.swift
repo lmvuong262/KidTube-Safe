@@ -589,10 +589,25 @@ enum ChildPhotoStorage {
         let filename = "child_\(safeId)_\(Int(Date().timeIntervalSince1970)).jpg"
         let url = photosDirectory.appendingPathComponent(filename)
         do {
+            removePhotos(for: childId, keeping: filename)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return "photo:\(filename)"
         } catch {
             return nil
+        }
+    }
+
+    static func removePhotos(for childId: String, keeping keepFilename: String? = nil) {
+        let safeId = String(childId.filter { $0.isLetter || $0.isNumber }.prefix(16))
+        guard !safeId.isEmpty else { return }
+        let prefix = "child_\(safeId)_"
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: photosDirectory, includingPropertiesForKeys: nil) else { return }
+        for item in items {
+            let name = item.lastPathComponent
+            if name.hasPrefix(prefix) && name != keepFilename {
+                try? fm.removeItem(at: item)
+            }
         }
     }
 

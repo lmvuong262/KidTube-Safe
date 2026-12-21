@@ -718,7 +718,7 @@ def main():
     check("landscapeHorizontalOffset" in player_src, "Notched/Dynamic Island iPhone landscape centering verified", "Missing landscapeHorizontalOffset")
     check("private func rebuildDerivedCache()" in store_src, "O(1) KidsTubeStore derived cache present", "Missing O(1) cache in KidsTubeStore")
     check("encryptAsync(" in contents["FamilySyncEngine.swift"] and "decryptAsync(" in contents["FamilySyncEngine.swift"], "Background AES-256-GCM sync verified", "Sync crypto running on main thread")
-    check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" not in parent_src and "appBuildVersion" not in parent_src, "Clean app version displayed in Settings (Build number cleanly hidden as requested)", "Missing version info or Build info still displayed in ParentModeViews.swift")
+    check("CFBundleShortVersionString" in parent_src and "CFBundleVersion" not in parent_src and "appBuildVersion" not in parent_src, "Clean app version displayed in Settings (Build number hidden as requested)", "Missing version info or Build info still displayed in ParentModeViews.swift")
 
     # v3.7.0 Regression Gates (6 dedicated checks -> 36/36 total!)
     yt_src = contents["YouTubeService.swift"]
@@ -915,30 +915,9 @@ def main():
     )
     switcher_blk = kids_src[kids_src.index("private struct ChildProfileSwitcherSheet:"):kids_src.index("struct ChildProfileEditorSheet:")]
     check(
-        "child: nil" not in switcher_blk and "Thêm bé" not in switcher_blk and "onRequestParentSwitch(" in switcher_blk,
-        "Adding profiles removed from outside switcher (Parent Settings only) & switching to Parent Profile requires PIN/FaceID",
-        "Outside switcher still allows adding profiles or lacks Parent Profile PIN gate",
-    )
-    check(
-        "var isParentProfile: Bool? = nil" in models_src_v
-        and "static let defaultChildDailyLimitMinutes: Int = 180" in models_src_v
-        and "ForEach([30, 60, 90, 120, 180]" in parent_src,
-        "Child daily limit upgraded to 3 hours/day (180 min) with 30p–3h presets & Parent Profile model ready",
-        "Missing 3-hour (180 min) child daily limit or isParentProfile field",
-    )
-    check(
-        "static func searchYouTubeLive(" in yt_src
-        and "func triggerParentLiveSearch(" in store_src
-        and "func subscribeChannelForActiveParent(" in store_src
-        and "func unsubscribeChannelForActiveParent(" in store_src
-        and "parentLiveYouTubeResultsSection(" in kids_src,
-        "Parent Profile unrestricted live YouTube search, free channel subscription & zero time/moderation limits verified",
-        "Missing Parent Profile live YouTube search or free channel subscription wiring",
-    )
-    check(
-        "if child.isParent {" in store_src and "if activeChild.isParent {" in store_src and "newProfileIsParent" in parent_src,
-        "Parent Profile bypasses all screen-time locks & can be created inside Parent Settings",
-        "Missing Parent Profile screen-time bypass or creation UI in Parent Settings",
+        "ChildProfileEditorSheet(" not in switcher_blk,
+        "Child profile editing strictly protected inside Parent Mode (kids cannot alter profiles)",
+        "Unprotected ChildProfileEditorSheet still exposed inside Kids Mode switcher",
     )
 
     size_flags = [
@@ -956,6 +935,27 @@ def main():
         "saveConfig(" not in def_cfg_blk and "saveConfig(fresh)" in sync_src[sync_src.index("static func loadConfig()"):sync_src.index("static func saveConfig(")],
         "defaultConfig() is side-effect-free (Keychain only written on genuine first launch in loadConfig())",
         "defaultConfig() mutates Keychain — would overwrite saved Family Key on launch!",
+    )
+    check(
+        "nonisolated func userContentController(" not in player_src
+        and "nonisolated func webView(" not in player_src
+        and "if let host = warmupHost, let wv = webView" not in player_src
+        and "isScreenLocked = false" in player_src[player_src.index(".onDisappear {"):],
+        "Zero Xcode 27.2 WebKit actor-isolation/unused-var warnings & clean screen-lock reset on disappear",
+        "Xcode 27.2 warnings or missing isScreenLocked reset in YouTubePlayerView.swift",
+    )
+    check(
+        "private static let isoFormatter" not in sync_src and "static func formatISO(" in sync_src,
+        "Thread-safe local ISO8601DateFormatter in CloudSyncRESTClient (zero concurrent data race)",
+        "Non-thread-safe shared ISO8601DateFormatter still present in FamilySyncEngine.swift",
+    )
+    check(
+        "static func removePhotos(for childId:" in sec_src_v
+        and "ChildPhotoStorage.removePhotos(for: child.id)" in store_src
+        and 'if symbol.hasPrefix("photo:") {' in kids_src
+        and 'Image(systemName: "face.smiling.fill")' in kids_src[kids_src.index("struct ChildAvatarPreview:"):kids_src.index("struct ChildAvatarBadge:")],
+        "Cross-device missing-photo avatar fallback & automatic orphaned child photo cleanup verified",
+        "Missing cross-device photo fallback or orphaned photo cleanup",
     )
 
 

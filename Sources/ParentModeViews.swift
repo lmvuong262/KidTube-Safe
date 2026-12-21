@@ -178,7 +178,7 @@ enum ParentSectionTab: String, CaseIterable, Identifiable {
         switch self {
         case .channels: return lang == .vi ? "Kênh" : "Channels"
         case .videos: return lang == .vi ? "Video" : "Videos"
-        case .kidsTime: return lang == .vi ? "Hồ sơ" : "Profiles"
+        case .kidsTime: return lang == .vi ? "Bé" : "Kids"
         case .themesSettings: return lang == .vi ? "Cài đặt" : "Settings"
         }
     }
@@ -2227,7 +2227,6 @@ private struct ParentKidsTimeView: View {
     @State private var newChildName = ""
     @State private var newChildAge = "6-8"
     @State private var newChildAvatarIdx = 0
-    @State private var newProfileIsParent = false
     @State private var editingChildProfile: ChildProfile? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
@@ -2240,7 +2239,7 @@ private struct ParentKidsTimeView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                // 1. Visual Profile Selector Strip (Kids + Parent Profiles)
+                // 1. Visual Child Selector Strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(store.children) { child in
@@ -2249,24 +2248,14 @@ private struct ParentKidsTimeView: View {
                                 store.switchActiveChild(child.id)
                             } label: {
                                 VStack(spacing: 6) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        ChildAvatarBadge(child: child, size: 46)
-                                            .overlay(Circle().stroke(selected ? (child.isParent ? BrandPalette.blue : accent) : Color.clear, lineWidth: 2.5))
-                                        if child.isParent {
-                                            Image(systemName: "lock.shield.fill")
-                                                .font(.system(size: 9, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .frame(width: 18, height: 18)
-                                                .background(BrandPalette.blue)
-                                                .clipShape(Circle())
-                                        }
-                                    }
+                                    ChildAvatarBadge(child: child, size: 46)
+                                        .overlay(Circle().stroke(selected ? accent : Color.clear, lineWidth: 2.5))
                                     Text(child.nickname)
                                         .font(.system(.caption, design: .rounded).weight(.bold))
-                                        .foregroundStyle(selected ? (child.isParent ? BrandPalette.blue : accent) : .primary)
+                                        .foregroundStyle(selected ? accent : .primary)
                                         .lineLimit(1)
                                 }
-                                .frame(width: 82)
+                                .frame(width: 78)
                                 .padding(.vertical, 10)
                                 .background(Color(uiColor: .systemBackground))
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -2288,12 +2277,11 @@ private struct ParentKidsTimeView: View {
                                         .font(.system(size: 18, weight: .bold))
                                         .foregroundStyle(accent)
                                 }
-                                Text(store.language == .vi ? "Thêm hồ sơ" : "Add")
+                                Text(store.language == .vi ? "Thêm bé" : "Add")
                                     .font(.system(.caption, design: .rounded).weight(.bold))
                                     .foregroundStyle(accent)
-                                    .lineLimit(1)
                             }
-                            .frame(width: 82)
+                            .frame(width: 78)
                             .padding(.vertical, 10)
                             .background(Color(uiColor: .systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -2302,93 +2290,12 @@ private struct ParentKidsTimeView: View {
                     }
                 }
 
-                // Quick 1-Tap Parent Profile Setup Banner (shown when no Parent Profile exists yet)
-                if !store.children.contains(where: { $0.isParent }) && !showAddChild {
-                    HStack(spacing: 12) {
-                        ChildAvatarPreview(symbol: "chibi:ProfileChibiDad", colorHex: "0D9488", size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.language == .vi ? "Chưa có Hồ sơ Phụ huynh" : "Add a Parent Profile")
-                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
-                            Text(store.language == .vi ? "Xem YouTube không giới hạn, không kiểm duyệt, tự do tìm & đăng ký kênh." : "Unrestricted YouTube search, subscriptions & no time limit.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            HapticFeedback.selectionChanged()
-                            store.addChildProfile(
-                                nickname: store.language == .vi ? "Phụ huynh" : "Parent",
-                                avatarSymbol: "chibi:ProfileChibiDad",
-                                avatarHex: "0D9488",
-                                ageBand: "18+",
-                                dailyLimitMinutes: 1440,
-                                isParentProfile: true
-                            )
-                        } label: {
-                            Text(store.language == .vi ? "Tạo ngay" : "Create")
-                                .font(.caption.weight(.heavy))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(BrandPalette.blue)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(TactileControlButtonStyle())
-                    }
-                    .padding(12)
-                    .background(Color(uiColor: .systemBackground))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(BrandPalette.blue.opacity(0.35), lineWidth: 1.2)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-
                 if showAddChild {
                     VStack(spacing: 10) {
-                        // Profile Type Selector: Child (3h/day) vs Parent (Unrestricted YouTube)
-                        HStack(spacing: 8) {
-                            Button {
-                                HapticFeedback.selectionChanged()
-                                newProfileIsParent = false
-                                newChildAvatarIdx = 0
-                            } label: {
-                                Label(store.language == .vi ? "Hồ sơ Trẻ em" : "Kid Profile", systemImage: "face.smiling.fill")
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(!newProfileIsParent ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                    .foregroundStyle(!newProfileIsParent ? .white : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                HapticFeedback.selectionChanged()
-                                newProfileIsParent = true
-                                newChildAvatarIdx = 2 // Chibi Dad default
-                            } label: {
-                                Label(store.language == .vi ? "Hồ sơ Phụ huynh" : "Parent Profile", systemImage: "lock.shield.fill")
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(newProfileIsParent ? BrandPalette.blue : Color(uiColor: .secondarySystemGroupedBackground))
-                                    .foregroundStyle(newProfileIsParent ? .white : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        TextField(
-                            newProfileIsParent
-                                ? (store.language == .vi ? "Tên phụ huynh (VD: Bố / Mẹ)" : "Parent name")
-                                : (store.language == .vi ? "Tên bé (VD: Bé Bắp)" : "Child nickname"),
-                            text: $newChildName
-                        )
-                        .padding(10)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        TextField(store.language == .vi ? "Tên bé (VD: Bé Bắp)" : "Child nickname", text: $newChildName)
+                            .padding(10)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
@@ -2400,7 +2307,7 @@ private struct ParentKidsTimeView: View {
                                         ChildAvatarPreview(symbol: opt.symbol, colorHex: opt.hex, size: 42)
                                             .overlay(
                                                 Circle()
-                                                    .stroke(newChildAvatarIdx == idx ? (newProfileIsParent ? BrandPalette.blue : accent) : Color.clear, lineWidth: 2.6)
+                                                    .stroke(newChildAvatarIdx == idx ? accent : Color.clear, lineWidth: 2.6)
                                                     .padding(-2)
                                             )
                                     }
@@ -2412,51 +2319,34 @@ private struct ParentKidsTimeView: View {
                         }
 
                         HStack(spacing: 8) {
-                            if newProfileIsParent {
-                                Label(
-                                    store.language == .vi ? "YouTube tự do • Không giới hạn" : "Unrestricted YouTube • No limit",
-                                    systemImage: "infinity"
-                                )
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(BrandPalette.blue)
-                            } else {
-                                ForEach(["3-5", "6-8", "9-12"], id: \.self) { band in
-                                    Button {
-                                        newChildAge = band
-                                    } label: {
-                                        Text(band)
-                                            .font(.caption.weight(.bold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(newChildAge == band ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                            .foregroundStyle(newChildAge == band ? .white : .primary)
-                                            .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
+                            ForEach(["3-5", "6-8", "9-12"], id: \.self) { band in
+                                Button {
+                                    newChildAge = band
+                                } label: {
+                                    Text(band)
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(newChildAge == band ? accent : Color(uiColor: .secondarySystemGroupedBackground))
+                                        .foregroundStyle(newChildAge == band ? .white : .primary)
+                                        .clipShape(Capsule())
                                 }
+                                .buttonStyle(.plain)
                             }
 
                             Spacer()
 
                             Button {
                                 let opt = ChildProfile.avatarOptions[newChildAvatarIdx % ChildProfile.avatarOptions.count]
-                                store.addChildProfile(
-                                    nickname: newChildName,
-                                    avatarSymbol: opt.symbol,
-                                    avatarHex: opt.hex,
-                                    ageBand: newProfileIsParent ? "18+" : newChildAge,
-                                    dailyLimitMinutes: newProfileIsParent ? 1440 : ChildProfile.defaultChildDailyLimitMinutes,
-                                    isParentProfile: newProfileIsParent
-                                )
+                                store.addChildProfile(nickname: newChildName, avatarSymbol: opt.symbol, avatarHex: opt.hex, ageBand: newChildAge, dailyLimitMinutes: 45)
                                 newChildName = ""
-                                newProfileIsParent = false
                                 showAddChild = false
                             } label: {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 14, weight: .black))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
-                                    .background(newProfileIsParent ? BrandPalette.blue : accent)
+                                    .background(accent)
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
@@ -2468,31 +2358,17 @@ private struct ParentKidsTimeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
 
-                // 2. Active Profile Card (Unrestricted for Parent Profile vs 3-Hour Screen Time Controls for Kids)
+                // 2. Screen Time Stats & Limit Controls
                 VStack(spacing: 14) {
+                    // Active Child Profile Row + Edit Avatar/Name Button
                     HStack(spacing: 10) {
                         ChildAvatarBadge(child: store.activeChild, size: 44)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(store.activeChild.nickname)
-                                    .font(.system(.subheadline, design: .rounded).weight(.heavy))
-                                if store.activeChild.isParent {
-                                    Text(store.language == .vi ? "Phụ huynh" : "Parent")
-                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(BrandPalette.blue.opacity(0.15))
-                                        .foregroundStyle(BrandPalette.blue)
-                                        .clipShape(Capsule())
-                                }
-                            }
-                            Text(
-                                store.activeChild.isParent
-                                    ? (store.language == .vi ? "Không giới hạn thời gian & kiểm duyệt" : "Unrestricted YouTube & no time limits")
-                                    : (store.language == .vi ? "Nhóm tuổi: \(store.activeChild.ageBand)" : "Age: \(store.activeChild.ageBand)")
-                            )
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            Text(store.activeChild.nickname)
+                                .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                            Text(store.language == .vi ? "Nhóm tuổi: \(store.activeChild.ageBand)" : "Age: \(store.activeChild.ageBand)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button {
@@ -2503,189 +2379,145 @@ private struct ParentKidsTimeView: View {
                                 .font(.caption.weight(.bold))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 7)
-                                .background((store.activeChild.isParent ? BrandPalette.blue : accent).opacity(0.14))
-                                .foregroundStyle(store.activeChild.isParent ? BrandPalette.blue : accent)
+                                .background(accent.opacity(0.14))
+                                .foregroundStyle(accent)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(TactileControlButtonStyle())
                     }
 
-                    if store.activeChild.isParent {
-                        // Parent Profile Unrestricted Summary
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                visualStatTile(icon: "infinity", value: store.language == .vi ? "Không giới hạn" : "Unlimited", label: store.language == .vi ? "Thời gian" : "Time", color: BrandPalette.blue)
-                                visualStatTile(icon: "magnifyingglass", value: store.language == .vi ? "Tự do" : "Open", label: store.language == .vi ? "Tìm YouTube" : "Search", color: .green)
-                            }
-                            Text(
-                                store.language == .vi
-                                    ? "Kênh đăng ký trong Hồ sơ Phụ huynh được tách riêng, không hiển thị sang hồ sơ của bé. Khi chuyển từ hồ sơ bé sang Phụ huynh sẽ yêu cầu PIN / Face ID."
-                                    : "Channels subscribed in Parent Profile stay private and never appear in Kids profiles. Switching into Parent Profile requires PIN / Face ID."
-                            )
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        visualStatTile(icon: "clock.fill", value: "\(store.activeChild.watchedSecondsToday / 60)p", label: store.language == .vi ? "Đã xem" : "Used", color: accent)
+                        visualStatTile(icon: "hourglass", value: "\(store.remainingSecondsToday / 60)p", label: store.language == .vi ? "Còn lại" : "Left", color: BrandPalette.blue)
+                        visualStatTile(icon: "calendar", value: "\(store.activeChild.dailyLimitMinutes)p", label: store.language == .vi ? "Giới hạn" : "Limit", color: .green)
+                    }
 
-                            if store.children.count > 1 {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        store.deleteChild(store.activeChild)
-                                    } label: {
-                                        Label(store.language == .vi ? "Xóa hồ sơ này" : "Delete Profile", systemImage: "trash.fill")
-                                            .font(.caption.weight(.bold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(BrandPalette.red.opacity(0.14))
-                                            .foregroundStyle(BrandPalette.red)
-                                            .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(uiColor: .secondarySystemFill))
+                            Capsule()
+                                .fill(usedRatio > 0.85 ? BrandPalette.red : accent)
+                                .frame(width: max(8, proxy.size.width * CGFloat(usedRatio)))
                         }
-                    } else {
-                        // Child Profile Screen Time Stats & 3-Hour Limit Controls
-                        HStack(spacing: 10) {
-                            visualStatTile(icon: "clock.fill", value: "\(store.activeChild.watchedSecondsToday / 60)p", label: store.language == .vi ? "Đã xem" : "Used", color: accent)
-                            visualStatTile(icon: "hourglass", value: "\(store.remainingSecondsToday / 60)p", label: store.language == .vi ? "Còn lại" : "Left", color: BrandPalette.blue)
-                            visualStatTile(
-                                icon: "calendar",
-                                value: store.activeChild.dailyLimitMinutes % 60 == 0 && store.activeChild.dailyLimitMinutes >= 60
-                                    ? "\(store.activeChild.dailyLimitMinutes / 60)h"
-                                    : "\(store.activeChild.dailyLimitMinutes)p",
-                                label: store.language == .vi ? "Giới hạn" : "Limit",
-                                color: .green
-                            )
-                        }
+                    }
+                    .frame(height: 10)
 
-                        GeometryReader { proxy in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color(uiColor: .secondarySystemFill))
-                                Capsule()
-                                    .fill(usedRatio > 0.85 ? BrandPalette.red : accent)
-                                    .frame(width: max(8, proxy.size.width * CGFloat(usedRatio)))
-                            }
-                        }
-                        .frame(height: 10)
-
-                        // Quick Daily Limit Presets up to 3 Hours/Day (180 min)
-                        HStack(spacing: 8) {
-                            ForEach([30, 60, 90, 120, 180], id: \.self) { mins in
-                                let selected = store.activeChild.dailyLimitMinutes == mins
-                                let label = mins == 30 ? "30p" : (mins == 90 ? "1.5h" : "\(mins / 60)h")
-                                Button {
-                                    var updated = store.activeChild
-                                    updated.dailyLimitMinutes = mins
-                                    store.updateChild(updated)
-                                } label: {
-                                    Text(label)
-                                        .font(.system(.caption, design: .rounded).weight(.bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(selected ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                        .foregroundStyle(selected ? .white : .primary)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach([15, 30, 45, 60, 90], id: \.self) { mins in
+                            let selected = store.activeChild.dailyLimitMinutes == mins
                             Button {
-                                store.grantExtraMinutes(15, for: store.activeChild.id)
+                                var updated = store.activeChild
+                                updated.dailyLimitMinutes = mins
+                                store.updateChild(updated)
                             } label: {
-                                Label("+15p", systemImage: "plus.circle.fill")
-                                    .font(.caption.weight(.bold))
+                                Text("\(mins)p")
+                                    .font(.system(.caption, design: .rounded).weight(.bold))
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(Color.green.opacity(0.14))
-                                    .foregroundStyle(.green)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? accent : Color(uiColor: .secondarySystemGroupedBackground))
+                                    .foregroundStyle(selected ? .white : .primary)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
 
+                    HStack(spacing: 8) {
+                        Button {
+                            store.grantExtraMinutes(15, for: store.activeChild.id)
+                        } label: {
+                            Label("+15p", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(Color.green.opacity(0.14))
+                                .foregroundStyle(.green)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            store.resetTodayWatchTime(for: store.activeChild.id)
+                        } label: {
+                            Label(store.language == .vi ? "Đặt lại" : "Reset", systemImage: "arrow.counterclockwise")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(BrandPalette.blue.opacity(0.14))
+                                .foregroundStyle(BrandPalette.blue)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        if store.children.count > 1 {
                             Button {
-                                store.resetTodayWatchTime(for: store.activeChild.id)
+                                store.deleteChild(store.activeChild)
                             } label: {
-                                Label(store.language == .vi ? "Đặt lại" : "Reset", systemImage: "arrow.counterclockwise")
+                                Image(systemName: "trash.fill")
                                     .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(BrandPalette.blue.opacity(0.14))
-                                    .foregroundStyle(BrandPalette.blue)
+                                    .frame(width: 38, height: 34)
+                                    .background(BrandPalette.red.opacity(0.14))
+                                    .foregroundStyle(BrandPalette.red)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
-
-                            if store.children.count > 1 {
-                                Button {
-                                    store.deleteChild(store.activeChild)
-                                } label: {
-                                    Image(systemName: "trash.fill")
-                                        .font(.caption.weight(.bold))
-                                        .frame(width: 38, height: 34)
-                                        .background(BrandPalette.red.opacity(0.14))
-                                        .foregroundStyle(BrandPalette.red)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
                         }
+                    }
 
-                        Divider()
+                    Divider()
 
-                        Toggle(isOn: Binding(
-                            get: { store.activeChild.isPaused },
-                            set: { val in
-                                var updated = store.activeChild
-                                updated.isPaused = val
-                                store.updateChild(updated)
-                            }
-                        )) {
-                            Label(store.language == .vi ? "Tạm dừng ứng dụng" : "Pause App", systemImage: "pause.circle.fill")
-                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    Toggle(isOn: Binding(
+                        get: { store.activeChild.isPaused },
+                        set: { val in
+                            var updated = store.activeChild
+                            updated.isPaused = val
+                            store.updateChild(updated)
                         }
-                        .tint(BrandPalette.red)
-
-                        Toggle(isOn: Binding(
-                            get: { store.activeChild.enforceTimeWindow },
-                            set: { val in
-                                var updated = store.activeChild
-                                updated.enforceTimeWindow = val
-                                store.updateChild(updated)
-                            }
-                        )) {
-                            Label(
-                                "\(store.language == .vi ? "Khung giờ" : "Hours") (\(store.activeChild.allowedStartHour):00 – \(store.activeChild.allowedEndHour):00)",
-                                systemImage: "moon.zzz.fill"
-                            )
+                    )) {
+                        Label(store.language == .vi ? "Tạm dừng ứng dụng" : "Pause App", systemImage: "pause.circle.fill")
                             .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    }
+                    .tint(BrandPalette.red)
+
+                    Toggle(isOn: Binding(
+                        get: { store.activeChild.enforceTimeWindow },
+                        set: { val in
+                            var updated = store.activeChild
+                            updated.enforceTimeWindow = val
+                            store.updateChild(updated)
                         }
-                        .tint(accent)
+                    )) {
+                        Label(
+                            "\(store.language == .vi ? "Khung giờ" : "Hours") (\(store.activeChild.allowedStartHour):00 – \(store.activeChild.allowedEndHour):00)",
+                            systemImage: "moon.zzz.fill"
+                        )
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    }
+                    .tint(accent)
 
-                        if store.activeChild.enforceTimeWindow {
-                            HStack(spacing: 10) {
-                                hourStepperTile(
-                                    title: store.language == .vi ? "Bắt đầu" : "Start",
-                                    hour: store.activeChild.allowedStartHour,
-                                    canDec: store.activeChild.allowedStartHour > 5,
-                                    canInc: store.activeChild.allowedStartHour < store.activeChild.allowedEndHour - 1
-                                ) { delta in
-                                    var updated = store.activeChild
-                                    updated.allowedStartHour = max(5, min(updated.allowedEndHour - 1, updated.allowedStartHour + delta))
-                                    store.updateChild(updated)
-                                }
+                    // Interactive Start / End Hour Steppers when Time Window is enabled
+                    if store.activeChild.enforceTimeWindow {
+                        HStack(spacing: 10) {
+                            hourStepperTile(
+                                title: store.language == .vi ? "Bắt đầu" : "Start",
+                                hour: store.activeChild.allowedStartHour,
+                                canDec: store.activeChild.allowedStartHour > 5,
+                                canInc: store.activeChild.allowedStartHour < store.activeChild.allowedEndHour - 1
+                            ) { delta in
+                                var updated = store.activeChild
+                                updated.allowedStartHour = max(5, min(updated.allowedEndHour - 1, updated.allowedStartHour + delta))
+                                store.updateChild(updated)
+                            }
 
-                                hourStepperTile(
-                                    title: store.language == .vi ? "Kết thúc" : "End",
-                                    hour: store.activeChild.allowedEndHour,
-                                    canDec: store.activeChild.allowedEndHour > store.activeChild.allowedStartHour + 1,
-                                    canInc: store.activeChild.allowedEndHour < 23
-                                ) { delta in
-                                    var updated = store.activeChild
-                                    updated.allowedEndHour = max(updated.allowedStartHour + 1, min(23, updated.allowedEndHour + delta))
-                                    store.updateChild(updated)
-                                }
+                            hourStepperTile(
+                                title: store.language == .vi ? "Kết thúc" : "End",
+                                hour: store.activeChild.allowedEndHour,
+                                canDec: store.activeChild.allowedEndHour > store.activeChild.allowedStartHour + 1,
+                                canInc: store.activeChild.allowedEndHour < 23
+                            ) { delta in
+                                var updated = store.activeChild
+                                updated.allowedEndHour = max(updated.allowedStartHour + 1, min(23, updated.allowedEndHour + delta))
+                                store.updateChild(updated)
                             }
                         }
                     }
@@ -2817,7 +2649,7 @@ private struct ParentThemesAndSettingsView: View {
     private var accent: Color { store.festiveTheme.accentColor }
 
     private var appMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.1.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.0"
     }
 
     private var fullVersionLabel: String {
@@ -3474,7 +3306,13 @@ private struct ParentThemesAndSettingsView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            withAnimation { showChangePIN.toggle() }
+                            withAnimation {
+                                showChangePIN.toggle()
+                                if !showChangePIN {
+                                    newPINText = ""
+                                    confirmNewPINText = ""
+                                }
+                            }
                         } label: {
                             Label("PIN", systemImage: "key.fill")
                                 .font(.caption.weight(.bold))

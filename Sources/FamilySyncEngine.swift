@@ -541,20 +541,19 @@ private enum CloudSyncRESTClient {
         return URLSession(configuration: cfg)
     }()
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    static func parseISO(_ raw: String) -> Date {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: raw) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: raw) ?? Date()
+    }
+
+    static func formatISO(_ date: Date) -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    private static let isoFallbackFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    static func parseISO(_ raw: String) -> Date {
-        isoFormatter.date(from: raw) ?? isoFallbackFormatter.date(from: raw) ?? Date()
+        return f.string(from: date)
     }
 
     static func fetchEnvelope(config: FamilySyncConfiguration, roomId: String) async throws -> FamilySyncWireEnvelope? {
@@ -600,7 +599,7 @@ private enum CloudSyncRESTClient {
         let row = CloudSyncRow(
             room_id: envelope.roomId,
             revision: envelope.revision,
-            updated_at: isoFormatter.string(from: envelope.updatedAt),
+            updated_at: formatISO(envelope.updatedAt),
             updated_by_device_id: envelope.originDeviceId,
             updated_by_device_name: envelope.originDeviceName,
             encrypted_payload: envelope.encryptedPayload
