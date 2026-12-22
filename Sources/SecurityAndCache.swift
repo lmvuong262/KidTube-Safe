@@ -487,15 +487,18 @@ struct SafeThumbnailView: View {
     @State private var image: UIImage?
 
     init(url: URL?, fallbackIcon: String = "play.tv.fill", maxPixelSize: CGFloat = 1080) {
-        self.urls = url.map { [$0] } ?? []
+        let resolved = url.map { [$0] } ?? []
+        self.urls = resolved
         self.fallbackIcon = fallbackIcon
         self.maxPixelSize = maxPixelSize
+        self._image = State(initialValue: DownsampledImageCache.shared.cachedImage(for: resolved, maxPixelSize: maxPixelSize))
     }
 
     init(urls: [URL], fallbackIcon: String = "play.tv.fill", maxPixelSize: CGFloat = 1080) {
         self.urls = urls
         self.fallbackIcon = fallbackIcon
         self.maxPixelSize = maxPixelSize
+        self._image = State(initialValue: DownsampledImageCache.shared.cachedImage(for: urls, maxPixelSize: maxPixelSize))
     }
 
     private var taskKey: String {
@@ -565,6 +568,13 @@ struct ChannelAvatarView: View {
 // MARK: - Local Custom Child Profile Photo Storage & iOS 15+ PHPicker
 
 enum ChildPhotoStorage {
+    private static let memoryCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 16
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
+
     private static var photosDirectory: URL {
         let fm = FileManager.default
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
@@ -591,6 +601,8 @@ enum ChildPhotoStorage {
         do {
             removePhotos(for: childId, keeping: filename)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            let cost = Int(side * side * 4)
+            memoryCache.setObject(square, forKey: filename as NSString, cost: cost)
             return "photo:\(filename)"
         } catch {
             return nil
@@ -606,6 +618,7 @@ enum ChildPhotoStorage {
         for item in items {
             let name = item.lastPathComponent
             if name.hasPrefix(prefix) && name != keepFilename {
+                memoryCache.removeObject(forKey: name as NSString)
                 try? fm.removeItem(at: item)
             }
         }
@@ -615,9 +628,14 @@ enum ChildPhotoStorage {
         guard symbol.hasPrefix("photo:") else { return nil }
         let filename = String(symbol.dropFirst("photo:".count))
         guard !filename.isEmpty, !filename.contains("/"), !filename.contains("..") else { return nil }
+        if let cached = memoryCache.object(forKey: filename as NSString) {
+            return cached
+        }
         let url = photosDirectory.appendingPathComponent(filename)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
+        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return nil }
+        let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
+        memoryCache.setObject(img, forKey: filename as NSString, cost: max(65_536, cost))
+        return img
     }
 }
 

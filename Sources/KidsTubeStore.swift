@@ -28,12 +28,20 @@ final class KidsTubeStore: ObservableObject {
     @Published var allowShorts: Bool = false
     @Published var lastGlobalSyncAt: Date? = nil
 
-    // Kids Mode Navigation & Filters
+    // Kids Mode Navigation & Filters (Auto-refresh O(1) filtered feed cache on change)
     @Published var selectedTab: KidsTab = .home
-    @Published var selectedCategory: LearningCategory = .all
-    @Published var selectedChannelId: String? = nil
-    @Published var selectedPlaylistId: String? = nil
-    @Published var searchQuery: String = ""
+    @Published var selectedCategory: LearningCategory = .all {
+        didSet { if oldValue != selectedCategory { rebuildFilteredCache() } }
+    }
+    @Published var selectedChannelId: String? = nil {
+        didSet { if oldValue != selectedChannelId { rebuildFilteredCache() } }
+    }
+    @Published var selectedPlaylistId: String? = nil {
+        didSet { if oldValue != selectedPlaylistId { rebuildFilteredCache() } }
+    }
+    @Published var searchQuery: String = "" {
+        didSet { if oldValue != searchQuery { rebuildFilteredCache() } }
+    }
 
     // Active Playback & Live Timer State
     @Published var activeVideo: ManagedVideo? = nil
@@ -97,6 +105,7 @@ final class KidsTubeStore: ObservableObject {
     private var cachedBlockedStatusCount: Int = 0
     private var cachedTotalShortsCount: Int = 0
     private var cachedContinueWatching: [(video: ManagedVideo, position: Int)] = []
+    private var cachedFilteredVideos: [ManagedVideo] = []
 
     private func beginSyncOp() {
         activeSyncOps += 1
@@ -564,6 +573,50 @@ final class KidsTubeStore: ObservableObject {
             guard let vid = approvedById[entry.videoId] else { return nil }
             return (vid, entry.lastPositionSeconds)
         }
+
+        rebuildFilteredCache()
+    }
+
+    private func rebuildFilteredCache() {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let selectedCh = selectedChannelId.flatMap { cachedChannelsById[$0] }
+
+        // Fast path: general Home discovery feed (zero allocations)
+        if selectedCh == nil && selectedCategory == .all && q.isEmpty {
+            cachedFilteredVideos = cachedDiscoveryVideos
+            return
+        }
+
+        let selectedPlVideoIDSet: Set<String>? = {
+            guard let selCh = selectedCh,
+                  let selPlId = selectedPlaylistId,
+                  let pl = selCh.playlists.first(where: { $0.id == selPlId }) else {
+                return nil
+            }
+            return Set(pl.videoIDs)
+        }()
+
+        let sourcePool = (selectedCh == nil && q.isEmpty) ? cachedDiscoveryVideos : cachedApprovedVideos
+        cachedFilteredVideos = sourcePool.filter { vid in
+            if let selCh = selectedCh {
+                if !videoMatchesChannelForKids(vid, channel: selCh) { return false }
+                if let selPlId = selectedPlaylistId, let plSet = selectedPlVideoIDSet {
+                    if !plSet.contains(vid.id) && vid.playlistId != selPlId { return false }
+                }
+            }
+            if selectedCategory != .all, !vid.categories.contains(selectedCategory) {
+                return false
+            }
+            if !q.isEmpty {
+                let matchTitle = vid.title.lowercased().contains(q)
+                let matchChannel = vid.channelName.lowercased().contains(q)
+                let matchCat = vid.categories.contains {
+                    $0.title(lang: .vi).lowercased().contains(q) || $0.title(lang: .en).lowercased().contains(q)
+                }
+                if !matchTitle && !matchChannel && !matchCat { return false }
+            }
+            return true
+        }
     }
 
     private func videoMatchesChannelFast(
@@ -655,41 +708,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var filteredKidsVideos: [ManagedVideo] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let selectedCh = selectedChannelId.flatMap { cachedChannelsById[$0] }
-        let selectedPlVideoIDSet: Set<String>? = {
-            guard let selCh = selectedCh,
-                  let selPlId = selectedPlaylistId,
-                  let pl = selCh.playlists.first(where: { $0.id == selPlId }) else {
-                return nil
-            }
-            return Set(pl.videoIDs)
-        }()
-
-        // Fast path: general Home discovery feed (respects fresh pull-to-refresh rotation!)
-        if selectedCh == nil && selectedCategory == .all && q.isEmpty {
-            return cachedDiscoveryVideos
-        }
-
-        let sourcePool = (selectedCh == nil && q.isEmpty) ? cachedDiscoveryVideos : cachedApprovedVideos
-        return sourcePool.filter { vid in
-            if let selCh = selectedCh {
-                if !videoMatchesChannelForKids(vid, channel: selCh) { return false }
-                if let selPlId = selectedPlaylistId, let plSet = selectedPlVideoIDSet {
-                    if !plSet.contains(vid.id) && vid.playlistId != selPlId { return false }
-                }
-            }
-            if selectedCategory != .all, !vid.categories.contains(selectedCategory) { return false }
-            if !q.isEmpty {
-                let hitTitle = vid.title.lowercased().contains(q)
-                let hitChannel = vid.channelName.lowercased().contains(q)
-                let hitCat = vid.categories.contains {
-                    $0.title(lang: .vi).lowercased().contains(q) || $0.title(lang: .en).lowercased().contains(q)
-                }
-                return hitTitle || hitChannel || hitCat
-            }
-            return true
-        }
+        cachedFilteredVideos
     }
 
     var favoriteVideosForActiveChild: [ManagedVideo] {
@@ -1009,13 +1028,13 @@ final class KidsTubeStore: ObservableObject {
     // MARK: - Live Screen Time & Periodic Auto-Refresh Timers
 
     private func startTimers() {
-        screenTimeTimer = Timer.publish(every: 5, on: .main, in: .common)
+        screenTimeTimer = Timer.publish(every: 5, tolerance: 1.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 self?.tickScreenTime()
             }
 
-        autoRefreshTimer = Timer.publish(every: 60, on: .main, in: .common)
+        autoRefreshTimer = Timer.publish(every: 60, tolerance: 5.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 self?.performAutoRefreshIfNeeded(force: false)

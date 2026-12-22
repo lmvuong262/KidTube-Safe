@@ -3,6 +3,10 @@ import UIKit
 
 // MARK: - Scroll Offset Tracker for Full-Content Immersion Mode (iOS 15+ Safe)
 
+private final class ScrollOffsetTracker {
+    var lastScrollY: CGFloat = 0
+}
+
 private struct KidsScrollOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -64,7 +68,7 @@ struct KidsTubeRootView: View {
 
     // Full-content scroll immersion state
     @State private var isChromeHidden = false
-    @State private var lastScrollY: CGFloat = 0
+    @State private var scrollTracker = ScrollOffsetTracker()
     @State private var isPadSidebarCollapsed = false
     @State private var homeDisplayLimit = 48
     @State private var pullDownDistance: CGFloat = 0
@@ -263,7 +267,7 @@ struct KidsTubeRootView: View {
             if isChromeHidden {
                 withAnimation(.easeOut(duration: 0.22)) { isChromeHidden = false }
             }
-            lastScrollY = offset
+            scrollTracker.lastScrollY = offset
             return
         }
 
@@ -287,12 +291,12 @@ struct KidsTubeRootView: View {
                     pullRefreshArmed = false
                 }
             }
-            lastScrollY = 0
+            scrollTracker.lastScrollY = 0
             return
         }
         if pullDownDistance > 0 { pullDownDistance = 0 }
         if pullRefreshArmed { pullRefreshArmed = false }
-        let delta = offset - lastScrollY
+        let delta = offset - scrollTracker.lastScrollY
         if abs(delta) < 8 { return }
 
         if delta < -14 && offset < -48 && !isChromeHidden {
@@ -304,11 +308,11 @@ struct KidsTubeRootView: View {
                 isChromeHidden = false
             }
         }
-        lastScrollY = offset
+        scrollTracker.lastScrollY = offset
     }
 
     private func resetChromeForTabSwitch() {
-        lastScrollY = 0
+        scrollTracker.lastScrollY = 0
         pullDownDistance = 0
         pullRefreshArmed = false
         if isChromeHidden {
@@ -1066,6 +1070,7 @@ struct KidsTubeRootView: View {
                                 onToggleFav: { store.toggleFavorite(vid) },
                                 onTap: { store.playVideo(vid) }
                             )
+                            .equatable()
                             .onAppear {
                                 if vid.id == visibleSlice.last?.id && items.count > homeDisplayLimit {
                                     homeDisplayLimit += 48
@@ -1277,6 +1282,7 @@ struct KidsTubeRootView: View {
                                 onToggleFav: { store.toggleFavorite(vid) },
                                 onTap: { store.playVideo(vid) }
                             )
+                            .equatable()
                         }
                     }
                     .padding(.horizontal, hasCornerArt ? 16 : 14)
@@ -1692,7 +1698,7 @@ struct ChildAvatarBadge: View {
     }
 }
 
-private struct KidsVideoCard: View {
+private struct KidsVideoCard: View, Equatable {
     let video: ManagedVideo
     let channelColor: Color
     let channelAvatarURL: String?
@@ -1702,6 +1708,15 @@ private struct KidsVideoCard: View {
     let language: AppLanguage
     let onToggleFav: () -> Void
     let onTap: () -> Void
+
+    static func == (lhs: KidsVideoCard, rhs: KidsVideoCard) -> Bool {
+        lhs.video == rhs.video
+            && lhs.channelAvatarURL == rhs.channelAvatarURL
+            && lhs.theme == rhs.theme
+            && lhs.showFrameCharacters == rhs.showFrameCharacters
+            && lhs.isFavorite == rhs.isFavorite
+            && lhs.language == rhs.language
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     private var themeAccent: Color { theme.accentColor }
@@ -1714,7 +1729,7 @@ private struct KidsVideoCard: View {
             Button(action: onTap) {
                 Color(uiColor: .secondarySystemFill)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay(SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 1080))
+                    .overlay(SafeThumbnailView(urls: video.thumbnailCandidateURLs, maxPixelSize: 720))
                     .clipped()
                     .overlay(
                         HStack(spacing: 3) {

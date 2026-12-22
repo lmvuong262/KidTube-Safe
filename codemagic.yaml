@@ -18,12 +18,13 @@ workflows:
           set -e
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
-      - name: Build unsigned iPhone & iPadOS 15+ .ipa
+      - name: Build optimized Release unsigned iPhone & iPadOS 15+ .ipa
         script: |
           set -e
           xcodebuild clean archive \
             -project BapBoTV.xcodeproj \
             -scheme BapBoTV \
+            -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/BapBoTV.xcarchive \
             CODE_SIGN_IDENTITY="" \
@@ -34,7 +35,13 @@ workflows:
           test -d "$APP_PATH"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
+          find build/ipa/Payload -name ".DS_Store" -delete
           cd build/ipa
-          zip -qry ../../BapBoTV-iOS-iPadOS15.ipa Payload
+          zip -9qry ../../BapBoTV-iOS-iPadOS15.ipa Payload
+          cd ../..
+          echo "=== Final Optimized IPA Size ==="
+          ls -lh BapBoTV-iOS-iPadOS15.ipa
+          echo "=== Top 15 Largest Entries Inside IPA ==="
+          unzip -l BapBoTV-iOS-iPadOS15.ipa | sort -k1 -n | tail -n 15
     artifacts:
       - BapBoTV-iOS-iPadOS15.ipa
