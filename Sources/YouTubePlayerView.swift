@@ -250,6 +250,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     private var bufferingRevealTask: Task<Void, Never>? = nil
     private var captionFetchTask: Task<Void, Never>? = nil
     private var lastAdvancedTime: Double = -1
+    private var ignoreTicksUntil: TimeInterval = 0
 
     var onSaveProgress: ((_ videoId: String, _ seconds: Int) -> Void)?
     var onVideoEnded: ((_ videoId: String) -> Void)?
@@ -318,6 +319,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         timeline.currentTime = Double(safeStart)
         timeline.duration = 0
         lastAdvancedTime = -1
+        ignoreTicksUntil = 0
         availableQualities = []
         availableCaptionTracks = []
         lastSavedProgressSecond = -10
@@ -479,6 +481,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         let dur = timeline.duration
         let clamped = max(0, dur > 0 ? min(seconds, dur) : seconds)
         timeline.currentTime = clamped
+        lastAdvancedTime = clamped
+        ignoreTicksUntil = Date().timeIntervalSinceReferenceDate + 0.55
         webView?.evaluateJavaScript(
             "if (typeof window.bapBoSeekTo === 'function') { window.bapBoSeekTo(\(clamped)); }",
             completionHandler: nil
@@ -2226,8 +2230,9 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 if durationVal > 0 && abs(self.timeline.duration - durationVal) >= 0.5 {
                     self.timeline.duration = durationVal
                 }
-                let timeAdvanced = (self.lastAdvancedTime >= 0 && currentVal > self.lastAdvancedTime + 0.08)
-                if currentVal >= 0 {
+                let inSeekGrace = Date().timeIntervalSinceReferenceDate < self.ignoreTicksUntil
+                let timeAdvanced = (!inSeekGrace && self.lastAdvancedTime >= 0 && currentVal > self.lastAdvancedTime + 0.08)
+                if currentVal >= 0 && !inSeekGrace {
                     self.lastAdvancedTime = currentVal
                     if abs(self.timeline.currentTime - currentVal) >= 0.15 {
                         self.timeline.currentTime = currentVal
@@ -2581,6 +2586,9 @@ struct KidsPlayerOverlay: View {
 
     @State private var cachedRelatedVideos: [ManagedVideo] = []
     @State private var showControls = false
+    @State private var hudButtonsInteractive = true
+    @State private var hudInteractiveTask: Task<Void, Never>? = nil
+    @State private var isExpandedFullscreen = false
     @State private var showUpNextDrawer = false
     @State private var drawerDragOffset: CGFloat = 0
     @State private var isScrubbing = false
@@ -2613,6 +2621,11 @@ struct KidsPlayerOverlay: View {
         let safeW = max(1, containerSize.width)
         let safeH = max(1, containerSize.height)
         let isLandscape = safeW > safeH
+        let isDevicePad = isPad || UIDevice.current.userInterfaceIdiom == .pad
+        // On iPad, fullscreen is explicitly user-controlled (never broken by iPadOS ignoring programmatic rotation!).
+        // On iPhone, physical landscape rotation OR tapping fullscreen button enters edge-to-edge fullscreen.
+        let isFullscreen = isDevicePad ? isExpandedFullscreen : (isLandscape || isExpandedFullscreen)
+        let isPadLandscapeTheater = isDevicePad && isLandscape && !isFullscreen
         let isMinimized = store.isPlayerMinimized
         let topBarHeight: CGFloat = 52
         let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
@@ -2621,50 +2634,77 @@ struct KidsPlayerOverlay: View {
         // ZStack uses .topLeading (origin at safeAreaInsets.leading), so -safeAreaInsets.leading aligns flush to physical x = 0!
         let landscapeHorizontalOffset = -safeAreaInsets.leading
 
+        // iPad Landscape Theater Geometry (Left: 16:9 Player + Metadata, Right: Scrollable Related Rail)
+        let padSidePad: CGFloat = 14
+        let padColGap: CGFloat = 14
+        let padRightRailW: CGFloat = min(350, max(280, safeW * 0.33))
+        let padLeftColW: CGFloat = max(300, safeW - padRightRailW - padSidePad * 2 - padColGap)
+        let padMaxVideoH: CGFloat = max(180, safeH - topBarHeight - 112)
+        let padVideoW: CGFloat = min(padLeftColW, padMaxVideoH * 16.0 / 9.0)
+        let padVideoH: CGFloat = max(1, padVideoW * 9.0 / 16.0)
+        let padVideoX: CGFloat = padSidePad + max(0, (padLeftColW - padVideoW) / 2.0)
+
         // Floating Mini-Player Geometry (16:9 Docked Bottom-Right Like YouTube!)
-        let miniW: CGFloat = isPad ? 256 : min(180, safeW * 0.46)
+        let miniW: CGFloat = isDevicePad ? 268 : min(180, safeW * 0.46)
         let miniH: CGFloat = miniW * 9.0 / 16.0
-        let miniMarginRight: CGFloat = isPad ? 18 : 12
-        let miniMarginBottom: CGFloat = bottomDockVisible ? 78 : (isPad ? 20 : 16)
+        let miniMarginRight: CGFloat = isDevicePad ? 18 : 12
+        let miniMarginBottom: CGFloat = bottomDockVisible ? 78 : (isDevicePad ? 20 : 16)
         let miniX: CGFloat = safeW - miniW - miniMarginRight
         let miniY: CGFloat = max(topBarHeight, safeH - miniH - miniMarginBottom)
 
-        // Smooth live drag interpolation when swiping video down to minimize
-        let dragProgress: CGFloat = (!isMinimized && !isLandscape)
-            ? min(1, max(0, minimizeDragY / 260.0))
+        // Smooth live drag interpolation when swiping video down (BOTH in Normal Mode AND in Fullscreen!)
+        let dragProgress: CGFloat = (!isMinimized)
+            ? min(1, max(0, minimizeDragY / (isFullscreen ? 220.0 : 260.0)))
             : 0
+
+        let normalBaseWidth: CGFloat = isPadLandscapeTheater ? padVideoW : safeW
+        let normalBaseX: CGFloat = isPadLandscapeTheater ? padVideoX : 0
 
         let activeWidth: CGFloat = {
             if isMinimized { return miniW }
-            if isLandscape { return fullScreenWidth }
-            return safeW - (safeW - miniW) * dragProgress * 0.42
+            if isFullscreen {
+                return fullScreenWidth * (1.0 - dragProgress * 0.22)
+            }
+            return normalBaseWidth - (normalBaseWidth - miniW) * dragProgress * 0.42
         }()
 
         let activeHeight: CGFloat = {
             if isMinimized { return miniH }
-            if isLandscape { return fullScreenHeight }
+            if isFullscreen {
+                return fullScreenHeight * (1.0 - dragProgress * 0.22)
+            }
             return activeWidth * 9.0 / 16.0
         }()
 
         let activeOffsetX: CGFloat = {
             if isMinimized { return miniX + miniPlayerDrag.width }
-            if isLandscape { return landscapeHorizontalOffset }
-            return (safeW - activeWidth) * dragProgress
+            if isFullscreen {
+                return landscapeHorizontalOffset + (fullScreenWidth - activeWidth) * 0.5
+            }
+            return normalBaseX + (safeW - activeWidth - normalBaseX) * dragProgress
         }()
 
         let activeOffsetY: CGFloat = {
             if isMinimized { return miniY + miniPlayerDrag.height }
-            if isLandscape { return -safeAreaInsets.top }
+            if isFullscreen {
+                return -safeAreaInsets.top + minimizeDragY * 0.55
+            }
             return topBarHeight + minimizeDragY
         }()
 
-        let activeCornerRadius: CGFloat = isMinimized ? 14 : (isLandscape ? 0 : dragProgress * 14)
-        let expandedChromeOpacity: Double = isMinimized ? 0 : Double(max(0, 1.0 - dragProgress * 1.45))
+        let activeCornerRadius: CGFloat = {
+            if isMinimized { return 14 }
+            if isFullscreen { return dragProgress * 18 }
+            if isPadLandscapeTheater { return 14 }
+            return dragProgress * 14
+        }()
+
+        let expandedChromeOpacity: Double = isMinimized ? 0 : Double(max(0, 1.0 - dragProgress * (isFullscreen ? 0.55 : 1.45)))
         let activeRelated = cachedRelatedVideos.filter { $0.id != video.id }
         let hudVisible = !isMinimized && !isScreenLocked && (showControls || (!engine.isPlaying && !engine.isStartingPlayback && !engine.isBuffering))
 
         ZStack(alignment: .topLeading) {
-            // 1. Background & Portrait Details — NOT mounted when minimized so entire screen behind mini-player is 100% interactive!
+            // 1. Background & Detail Chrome — NOT mounted when minimized so entire screen behind mini-player is 100% interactive!
             if !isMinimized {
                 Color.black
                     .frame(width: fullScreenWidth, height: fullScreenHeight)
@@ -2672,21 +2712,35 @@ struct KidsPlayerOverlay: View {
                     .opacity(expandedChromeOpacity)
                     .allowsHitTesting(dragProgress < 0.5)
 
-                if !isLandscape {
-                    let bodyTop = topBarHeight + portraitPlayerHeight
-                    portraitBody(related: activeRelated)
-                        .frame(width: safeW, height: max(1, safeH - bodyTop), alignment: .top)
-                        .clipped()
-                        .offset(y: bodyTop)
-                        .opacity(expandedChromeOpacity)
-
+                if !isFullscreen {
                     portraitTopBar
                         .frame(width: safeW, height: topBarHeight)
                         .opacity(expandedChromeOpacity)
+
+                    if isPadLandscapeTheater {
+                        // Native iPad Landscape Theater Split: Metadata below left video + Scrollable Related Videos on right!
+                        padTheaterMetadata(width: padLeftColW)
+                            .frame(width: padLeftColW, height: max(1, safeH - topBarHeight - padVideoH - 10), alignment: .topLeading)
+                            .offset(x: padSidePad, y: topBarHeight + padVideoH + 10)
+                            .opacity(expandedChromeOpacity)
+
+                        padTheaterRelatedRail(related: activeRelated)
+                            .frame(width: padRightRailW, height: max(1, safeH - topBarHeight), alignment: .top)
+                            .clipped()
+                            .offset(x: padSidePad + padLeftColW + padColGap, y: topBarHeight)
+                            .opacity(expandedChromeOpacity)
+                    } else {
+                        let bodyTop = topBarHeight + portraitPlayerHeight
+                        portraitBody(related: activeRelated)
+                            .frame(width: safeW, height: max(1, safeH - bodyTop), alignment: .top)
+                            .clipped()
+                            .offset(y: bodyTop)
+                            .opacity(expandedChromeOpacity)
+                    }
                 }
             }
 
-            // 2. SINGLE PERSISTENT PLAYER VIEWPORT — Smoothly Morphs Between Fullscreen, Portrait & Bottom-Right Mini-Player!
+            // 2. SINGLE PERSISTENT PLAYER VIEWPORT — Smoothly Morphs Between Fullscreen, iPad Theater, Portrait & Bottom-Right Mini-Player!
             ZStack {
                 PersistentYouTubePlayerViewport(engine: engine)
 
@@ -2694,7 +2748,7 @@ struct KidsPlayerOverlay: View {
                     // Compact YouTube-Style Mini-Player Overlay (Tap/Swipe-Up = Expand, Play/Pause, Close ✕, Swipe Down/Right = Close)
                     miniPlayerOverlay
                 } else {
-                    // Zero-Delay Gesture Layer (0ms Instant Single-Tap HUD + Instant Double-Tap & Cumulative Multi-Tap Seek -10s / Play / +10s)
+                    // Zero-Delay Gesture Layer (0ms Instant Single-Tap HUD + Reliable Double-Tap & Cumulative Multi-Tap Seek -10s / Play / +10s)
                     HStack(spacing: 0) {
                         Color.clear
                             .contentShape(Rectangle())
@@ -2829,7 +2883,8 @@ struct KidsPlayerOverlay: View {
                     // Symmetrical Native SwiftUI Video Controls HUD
                     if hudVisible && !engine.isStartingPlayback && !engine.playbackError && !showUpNextDrawer && !showSettingsPanel && minimizeDragY < 8 {
                         nativePlayerControlsHUD(
-                            isLandscape: isLandscape,
+                            isFullscreen: isFullscreen,
+                            isDevicePad: isDevicePad,
                             hasNext: !activeRelated.isEmpty,
                             onNext: { playNextRelated() },
                             insets: safeAreaInsets
@@ -2839,27 +2894,40 @@ struct KidsPlayerOverlay: View {
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 18)
+                DragGesture(minimumDistance: 16)
                     .onChanged { value in
-                        guard !isMinimized, !isLandscape, !isScrubbing, !showSettingsPanel, !isScreenLocked else { return }
+                        guard !isMinimized, !isScrubbing, !showSettingsPanel, !isScreenLocked, !showUpNextDrawer else { return }
                         if value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) * 1.15 {
-                            minimizeDragY = min(value.translation.height, safeH * 0.65)
+                            minimizeDragY = min(value.translation.height, safeH * 0.55)
                         }
                     }
                     .onEnded { value in
                         guard !isMinimized, !isScrubbing, !showSettingsPanel, !isScreenLocked else { return }
-                        if isLandscape {
-                            guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
-                            if value.translation.height < -32 && !activeRelated.isEmpty {
+                        if isFullscreen {
+                            let isVertical = abs(value.translation.height) > abs(value.translation.width) * 1.15
+                            if showUpNextDrawer {
+                                if isVertical && value.translation.height > 32 {
+                                    closeLandscapeDrawer()
+                                }
+                            } else if isVertical && value.translation.height < -32 && !activeRelated.isEmpty {
+                                minimizeDragY = 0
                                 openLandscapeDrawer()
-                            } else if value.translation.height > 32 && showUpNextDrawer {
-                                closeLandscapeDrawer()
+                            } else if minimizeDragY > 180 || value.predictedEndTranslation.height > 420 {
+                                // Deep fast swipe down in fullscreen -> minimize directly to corner mini-player!
+                                minimizeToCorner()
+                            } else if minimizeDragY > 56 || value.predictedEndTranslation.height > 140 {
+                                // Standard swipe down in fullscreen -> exit fullscreen cleanly back to normal/theater view!
+                                exitFullscreen(isDevicePad: isDevicePad)
+                            } else if minimizeDragY > 0 {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    minimizeDragY = 0
+                                }
                             }
                         } else {
-                            if minimizeDragY > 78 || value.predictedEndTranslation.height > 170 {
+                            if minimizeDragY > 72 || value.predictedEndTranslation.height > 160 {
                                 minimizeToCorner()
                             } else if minimizeDragY > 0 {
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                                     minimizeDragY = 0
                                 }
                             }
@@ -2883,19 +2951,19 @@ struct KidsPlayerOverlay: View {
             .offset(x: activeOffsetX, y: activeOffsetY)
             .zIndex(2)
 
-            // 3. Landscape Fullscreen Top Bar + Swipe-Up Related Videos Drawer
-            if !isMinimized && isLandscape {
+            // 3. Fullscreen Top Bar + Swipe-Up Related Videos Drawer (Works in BOTH iPhone Landscape & iPad Fullscreen!)
+            if !isMinimized && isFullscreen {
                 landscapeFullscreenOverlay(
                     related: activeRelated,
-                    showTopBar: (hudVisible || showUpNextDrawer) && !showSettingsPanel
+                    showTopBar: (hudVisible || showUpNextDrawer) && !showSettingsPanel && minimizeDragY < 8
                 )
                 .frame(width: safeW, height: safeH)
                 .zIndex(5)
             }
 
-            // 4. Native Video Quality & Captions Settings Overlay (Works Smoothly in Both Portrait & Landscape!)
+            // 4. Native Video Quality & Captions Settings Overlay (Works Smoothly in Portrait, Theater & Fullscreen!)
             if !isMinimized && showSettingsPanel && !isScreenLocked {
-                playerSettingsOverlay(isLandscape: isLandscape, safeW: safeW, safeH: safeH)
+                playerSettingsOverlay(isLandscape: isFullscreen || isLandscape, safeW: safeW, safeH: safeH)
                     .frame(width: safeW, height: safeH)
                     .zIndex(8)
                     .transition(.opacity)
@@ -2925,7 +2993,7 @@ struct KidsPlayerOverlay: View {
                         .background(Color.black.opacity(0.76))
                         .overlay(Capsule().stroke(accent.opacity(0.8), lineWidth: 1.2))
                         .clipShape(Capsule())
-                        .padding(.top, isLandscape ? 14 : 10)
+                        .padding(.top, isFullscreen ? 14 : 10)
                         .padding(.trailing, 16)
                         .onLongPressGesture(minimumDuration: 1.8) {
                             HapticFeedback.impactLight()
@@ -2947,6 +3015,7 @@ struct KidsPlayerOverlay: View {
         .onAppear {
             let current = store.activeVideo ?? video
             openingRelatedId = nil
+            isExpandedFullscreen = (!isDevicePad && isLandscape)
             refreshRelatedVideos(for: current)
             wireEngineCallbacks()
             startPlayback(for: current)
@@ -2961,18 +3030,23 @@ struct KidsPlayerOverlay: View {
             startPlayback(for: current)
         }
         .onChange(of: isLandscape) { landscapeNow in
-            if !landscapeNow {
+            if !isDevicePad {
+                isExpandedFullscreen = landscapeNow
+            }
+            if !landscapeNow && !isExpandedFullscreen {
                 showUpNextDrawer = false
                 drawerDragOffset = 0
             }
         }
         .onDisappear {
             controlsAutoHideTask?.cancel()
+            hudInteractiveTask?.cancel()
             skipFeedbackTask?.cancel()
             quickStatusTask?.cancel()
             unlockHintTask?.cancel()
             isScreenLocked = false
             showUnlockHint = false
+            isExpandedFullscreen = false
         }
     }
 
@@ -3086,36 +3160,32 @@ struct KidsPlayerOverlay: View {
     // MARK: - Perfectly Symmetrical Native SwiftUI Controls HUD (Dead-Center Play/Pause!)
 
     private func nativePlayerControlsHUD(
-        isLandscape: Bool,
+        isFullscreen: Bool,
+        isDevicePad: Bool,
         hasNext: Bool,
         onNext: @escaping () -> Void,
         insets: EdgeInsets
     ) -> some View {
-        let leadingPad: CGFloat = isLandscape ? max(20, insets.leading + 12) : 14
-        let trailingPad: CGFloat = isLandscape ? max(20, insets.trailing + 12) : 14
-        let bottomPad: CGFloat = isLandscape ? max(16, insets.bottom + 8) : 10
-        let sideBtnSize: CGFloat = isLandscape ? 40 : 34
-        let skipBtnSize: CGFloat = isLandscape ? 46 : 40
-        let playBtnSize: CGFloat = isLandscape ? 62 : 54
+        let isLandscape = isFullscreen
+        let leadingPad: CGFloat = isFullscreen ? max(20, insets.leading + 12) : 14
+        let trailingPad: CGFloat = isFullscreen ? max(20, insets.trailing + 12) : 14
+        let bottomPad: CGFloat = isFullscreen ? max(16, insets.bottom + 8) : 10
+        let sideBtnSize: CGFloat = (isFullscreen || isDevicePad) ? 40 : 34
+        let skipBtnSize: CGFloat = (isFullscreen || isDevicePad) ? 46 : 40
+        let playBtnSize: CGFloat = (isFullscreen || isDevicePad) ? 62 : 54
 
         return ZStack {
+            // Non-blocking dimmed backdrop: taps on empty space pass cleanly to the 3-zone double-tap/seek gesture layer underneath!
             LinearGradient(
                 colors: [Color.black.opacity(0.36), Color.black.opacity(0.24), Color.black.opacity(0.68)],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .onTapGesture {
-                if engine.isPlaying {
-                    hideControlsHUD()
-                } else {
-                    engine.resumePlay()
-                    scheduleAutoHideControls()
-                }
-            }
+            .allowsHitTesting(false)
 
             // Strictly Symmetrical 5-Slot Row: [Restart] [-10s] [Play/Pause] [+10s] [Next]
             // Guarantees Play/Pause is mathematically centered at 50% horizontal width with >=44pt hit targets!
-            HStack(spacing: isLandscape ? 18 : 8) {
+            HStack(spacing: (isFullscreen || isDevicePad) ? 18 : 8) {
                 Button {
                     HapticFeedback.selectionChanged()
                     engine.restartVideo()
@@ -3207,6 +3277,7 @@ struct KidsPlayerOverlay: View {
                     Color.clear.frame(width: 44, height: 44)
                 }
             }
+            .allowsHitTesting(hudButtonsInteractive)
 
             // Isolated Bottom Scrubber Bar (ONLY this subview re-renders on 500ms ticks!)
             VStack {
@@ -3255,7 +3326,7 @@ struct KidsPlayerOverlay: View {
                     },
                     onToggleOrientation: {
                         HapticFeedback.selectionChanged()
-                        requestOrientation(landscape: !isLandscape)
+                        toggleFullscreen(currentlyFullscreen: isFullscreen, isDevicePad: isDevicePad)
                         scheduleAutoHideControls()
                     }
                 )
@@ -3528,6 +3599,188 @@ struct KidsPlayerOverlay: View {
                 openingRelatedId = nil
                 withAnimation(.easeOut(duration: 0.22)) {
                     scrollProxy.scrollTo("portraitPlayerTop", anchor: .top)
+                }
+            }
+        }
+    }
+
+    // MARK: - iPad Landscape Theater Metadata & Related Videos Rail
+
+    private func padTheaterMetadata(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(video.title)
+                .font(.system(.title3, design: .rounded).weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+
+            HStack(spacing: 8) {
+                Text(video.channelName)
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                Image(systemName: video.primaryCategory.iconName)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(video.primaryCategory.accentColor.opacity(0.45))
+                    .clipShape(Circle())
+
+                Spacer(minLength: 4)
+
+                Button {
+                    openSettingsPanel(tab: .quality)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(engine.selectedQuality == .auto
+                             ? (engine.activePlaybackQuality == .auto ? "Auto" : engine.activePlaybackQuality.shortBadge)
+                             : engine.selectedQuality.shortBadge)
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(Color.white.opacity(0.14))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Chọn độ phân giải video" : "Video Quality")
+
+                Button {
+                    openSettingsPanel(tab: .captions)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(store.language == .vi ? "Chú thích" : "CC")
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(engine.captionsEnabled ? accent.opacity(0.28) : Color.white.opacity(0.14))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(engine.captionsEnabled ? accent : Color.clear, lineWidth: 1))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Cài đặt chú thích video" : "Caption Settings")
+
+                Button {
+                    HapticFeedback.selectionChanged()
+                    toggleFullscreen(currentlyFullscreen: false, isDevicePad: true)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(store.language == .vi ? "Toàn màn hình" : "Fullscreen")
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(accent.opacity(0.26))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(accent.opacity(0.7), lineWidth: 1))
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Xem toàn màn hình" : "Enter Fullscreen")
+            }
+        }
+        .frame(width: width, alignment: .topLeading)
+    }
+
+    private func padTheaterRelatedRail(related: [ManagedVideo]) -> some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.stack.fill")
+                            .font(.caption)
+                            .foregroundStyle(accent)
+                        Text(store.language == .vi ? "Video liên quan" : "Related Videos")
+                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                    .padding(.horizontal, 4)
+                    .id("padRelatedTop")
+
+                    LazyVStack(spacing: 8) {
+                        ForEach(related) { nextVid in
+                            let isOpening = (openingRelatedId == nextVid.id)
+                            Button {
+                                if nextVid.id == store.activeVideo?.id {
+                                    openingRelatedId = nil
+                                    engine.play(videoId: nextVid.id, startSeconds: 0)
+                                } else {
+                                    openingRelatedId = nextVid.id
+                                    store.playVideo(nextVid)
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Color(uiColor: .secondarySystemFill)
+                                        .frame(width: 120, height: 68)
+                                        .overlay(SafeThumbnailView(urls: nextVid.thumbnailCandidateURLs, maxPixelSize: 480))
+                                        .clipped()
+                                        .overlay(
+                                            Group {
+                                                if isOpening {
+                                                    ZStack {
+                                                        Color.black.opacity(0.52)
+                                                        ThemedLoadingIndicator(theme: store.festiveTheme, size: 24)
+                                                    }
+                                                } else if !nextVid.durationText.isEmpty {
+                                                    Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
+                                                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 2)
+                                                        .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.76))
+                                                        .foregroundStyle(.white)
+                                                        .clipShape(Capsule())
+                                                        .padding(4)
+                                                }
+                                            },
+                                            alignment: isOpening ? .center : .bottomTrailing
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(nextVid.title)
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                            .foregroundStyle(isOpening ? accent : .white)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        Text(isOpening ? (store.language == .vi ? "Đang mở..." : "Opening...") : nextVid.channelName)
+                                            .font(.system(.caption2, design: .rounded).weight(isOpening ? .bold : .regular))
+                                            .foregroundStyle(isOpening ? accent : .white.opacity(0.68))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(isOpening ? accent.opacity(0.18) : Color.white.opacity(0.05))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(isOpening ? accent.opacity(0.75) : Color.clear, lineWidth: 1.1)
+                                )
+                            }
+                            .buttonStyle(TactileVideoButtonStyle(cornerRadius: 12))
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+            }
+            .onChange(of: video.id) { _ in
+                openingRelatedId = nil
+                withAnimation(.easeOut(duration: 0.22)) {
+                    scrollProxy.scrollTo("padRelatedTop", anchor: .top)
                 }
             }
         }
@@ -4221,16 +4474,53 @@ struct KidsPlayerOverlay: View {
     private func minimizeToCorner() {
         HapticFeedback.impactLight()
         controlsAutoHideTask?.cancel()
+        hudInteractiveTask?.cancel()
         showControls = false
+        hudButtonsInteractive = true
         showUpNextDrawer = false
         showSettingsPanel = false
-        if AppOrientationDelegate.orientationLock != AppOrientationDelegate.defaultUnlockedMask {
+        isExpandedFullscreen = false
+        if UIDevice.current.userInterfaceIdiom != .pad
+            && AppOrientationDelegate.orientationLock != AppOrientationDelegate.defaultUnlockedMask {
             requestOrientation(landscape: false)
         }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
             minimizeDragY = 0
             miniPlayerDrag = .zero
             store.isPlayerMinimized = true
+        }
+    }
+
+    private func toggleFullscreen(currentlyFullscreen: Bool, isDevicePad: Bool) {
+        if currentlyFullscreen {
+            exitFullscreen(isDevicePad: isDevicePad)
+        } else {
+            enterFullscreen(isDevicePad: isDevicePad)
+        }
+    }
+
+    private func enterFullscreen(isDevicePad: Bool) {
+        HapticFeedback.selectionChanged()
+        showSettingsPanel = false
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            minimizeDragY = 0
+            isExpandedFullscreen = true
+        }
+        if !isDevicePad {
+            requestOrientation(landscape: true)
+        }
+    }
+
+    private func exitFullscreen(isDevicePad: Bool) {
+        HapticFeedback.impactLight()
+        showUpNextDrawer = false
+        drawerDragOffset = 0
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            minimizeDragY = 0
+            isExpandedFullscreen = false
+        }
+        if !isDevicePad {
+            requestOrientation(landscape: false)
         }
     }
 
@@ -4321,7 +4611,21 @@ struct KidsPlayerOverlay: View {
         }
     }
 
-    private func revealControlsHUD() {
+    private func revealControlsHUD(fromSingleTap: Bool = false) {
+        hudInteractiveTask?.cancel()
+        if fromSingleTap {
+            // Brief 180ms pass-through guard on newly spawned center buttons so a fast double-tap never accidentally hits Restart/Next!
+            hudButtonsInteractive = false
+            hudInteractiveTask = Task {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    hudButtonsInteractive = true
+                }
+            }
+        } else {
+            hudButtonsInteractive = true
+        }
         withAnimation(.easeOut(duration: 0.12)) {
             showControls = true
         }
@@ -4330,6 +4634,8 @@ struct KidsPlayerOverlay: View {
 
     private func hideControlsHUD() {
         controlsAutoHideTask?.cancel()
+        hudInteractiveTask?.cancel()
+        hudButtonsInteractive = true
         withAnimation(.easeOut(duration: 0.14)) {
             showControls = false
         }
@@ -4355,21 +4661,21 @@ struct KidsPlayerOverlay: View {
         let dt = now - lastTapTimestamp
 
         // Consecutive rapid multi-tap during active seek pill (+20s, +30s like native YouTube!)
-        if skipFeedbackText != nil && zone != 1 && ((zone == 2 && skipFeedbackIsRight) || (zone == 0 && !skipFeedbackIsRight)) && dt < 0.72 {
+        if skipFeedbackText != nil && zone != 1 && ((zone == 2 && skipFeedbackIsRight) || (zone == 0 && !skipFeedbackIsRight)) && dt < 0.80 {
             lastTapTimestamp = now
             lastTapZone = zone
             triggerSkip(seconds: zone == 2 ? 10 : -10, isRight: zone == 2)
             return
         }
 
-        // Fast double-tap (<280ms in same zone): trigger action immediately and restore pre-tap HUD state
-        if dt < 0.28 && lastTapZone == zone {
+        // Reliable double-tap (<350ms in same zone): triggers seek/play immediately and restores pre-tap HUD state!
+        if dt < 0.35 && lastTapZone == zone {
             lastTapTimestamp = 0
             lastTapZone = -1
             if zone == 1 {
                 HapticFeedback.impactLight()
                 engine.togglePlayPause()
-                revealControlsHUD()
+                revealControlsHUD(fromSingleTap: false)
             } else {
                 if !hudVisibleBeforeTap && showControls {
                     hideControlsHUD()
@@ -4383,7 +4689,12 @@ struct KidsPlayerOverlay: View {
         hudVisibleBeforeTap = showControls
         lastTapTimestamp = now
         lastTapZone = zone
-        toggleControlsHUD()
+        HapticFeedback.selectionChanged()
+        if showControls {
+            hideControlsHUD()
+        } else {
+            revealControlsHUD(fromSingleTap: true)
+        }
     }
 
     private func triggerSkip(seconds: Double, isRight: Bool) {

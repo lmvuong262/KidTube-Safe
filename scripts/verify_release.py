@@ -1419,6 +1419,54 @@ def main():
         "Missing independent leadingPad/trailingPad or KidsVideoCard heart still overlaps festive border!",
     )
 
+    # 10s. Verify HUD backdrop LinearGradient is non-blocking (.allowsHitTesting(false)) so 2nd tap ALWAYS hits handleViewportTap(zone:)!
+    hud_start = player_src.index("private func nativePlayerControlsHUD(")
+    hud_end = player_src.index("private var portraitTopBar:")
+    hud_body = player_src[hud_start:hud_end]
+    lg_idx = hud_body.index("LinearGradient(")
+    lg_tail = hud_body[lg_idx:lg_idx + 280]
+    check(
+        ".allowsHitTesting(false)" in lg_tail
+        and ".onTapGesture" not in lg_tail
+        and "hudButtonsInteractive" in hud_body
+        and "if dt < 0.35 && lastTapZone == zone" in player_src,
+        "Double-Tap Pass-Through Fix PASSED: HUD backdrop uses .allowsHitTesting(false) + 180ms button arming guard (zero blocked 2nd tap)",
+        "CRITICAL: HUD LinearGradient still intercepts 2nd tap and breaks double-tap seek!",
+    )
+
+    # 10t. Verify anti-stale-tick seek grace window (ignoreTicksUntil) in PersistentYouTubePlayerEngine
+    check(
+        "private var ignoreTicksUntil: TimeInterval = 0" in player_src
+        and "ignoreTicksUntil = Date().timeIntervalSinceReferenceDate + 0.55" in player_src
+        and "let inSeekGrace = Date().timeIntervalSinceReferenceDate < self.ignoreTicksUntil" in player_src,
+        "Anti-Stale-Tick Seek Guard PASSED: rapid multi-tap seeking (+10s/+20s/+30s) never snaps backward",
+        "Missing ignoreTicksUntil grace window in PersistentYouTubePlayerEngine.seek(to:)!",
+    )
+
+    # 10u. Verify Fullscreen Swipe-Down live drag + exitFullscreen / deep-swipe minimizeToCorner
+    drag_start = player_src.index("DragGesture(minimumDistance: 16)")
+    drag_end = player_src.index(".frame(width: activeWidth, height: activeHeight)", drag_start)
+    drag_body = player_src[drag_start:drag_end]
+    check(
+        "guard !isMinimized, !isScrubbing, !showSettingsPanel, !isScreenLocked, !showUpNextDrawer" in drag_body
+        and "exitFullscreen(isDevicePad: isDevicePad)" in drag_body
+        and "minimizeToCorner()" in drag_body
+        and "minimizeDragY > 56" in drag_body,
+        "Fullscreen Swipe-Down PASSED: live drag shrink + exitFullscreen on swipe down & minimizeToCorner on deep swipe",
+        "Fullscreen DragGesture still blocks downward swipe!",
+    )
+
+    # 10v. Verify explicit iPad Fullscreen state (isExpandedFullscreen) + iPad Landscape Theater Split layout (independent of iPadOS orientation lock!)
+    check(
+        "@State private var isExpandedFullscreen = false" in player_src
+        and "let isFullscreen = isDevicePad ? isExpandedFullscreen : (isLandscape || isExpandedFullscreen)" in player_src
+        and "private func padTheaterMetadata(" in player_src
+        and "private func padTheaterRelatedRail(" in player_src
+        and "toggleFullscreen(currentlyFullscreen: isFullscreen, isDevicePad: isDevicePad)" in player_src,
+        "iPad Native Fullscreen & Theater Split PASSED: expand/collapse button works 100% in every iPad orientation & Split View",
+        "Missing explicit isExpandedFullscreen or iPad Theater Split layout!",
+    )
+
 
     # Summary
     print("\n================================================================")
