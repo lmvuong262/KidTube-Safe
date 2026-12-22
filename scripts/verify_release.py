@@ -471,29 +471,61 @@ def main():
     check(plist.get("CFBundleDisplayName") == "Bắp Bơ TV", "Info.plist CFBundleDisplayName == 'Bắp Bơ TV'", "Info.plist display name mismatch")
     check("NSLocalNetworkUsageDescription" in plist and "NSFaceIDUsageDescription" in plist, "Required privacy descriptions present in Info.plist", "Missing privacy keys in Info.plist")
 
-    expected_icon_sets = [
-        "AppIcon", "AppIconChristmas", "AppIconTet", "AppIconMidAutumn",
+    # Primary AppIcon (Single-Size 1024x1024 opaque PNG in Assets.xcassets)
+    primary_dir = ASSETS_DIR / "AppIcon.appiconset"
+    primary_cjson = primary_dir / "Contents.json"
+    icon_err = []
+    primary_ok = False
+    if not primary_cjson.exists():
+        icon_err.append("Missing AppIcon.appiconset/Contents.json")
+    else:
+        meta = json.loads(primary_cjson.read_text(encoding="utf-8"))
+        for entry in meta.get("images", []):
+            p = primary_dir / entry["filename"]
+            info = read_png_info(p) if p.exists() else None
+            if not info or info["has_alpha"] or info["width"] != 1024 or info["height"] != 1024:
+                icon_err.append(f"Invalid primary AppIcon: {p}")
+            else:
+                primary_ok = True
+
+    # 7 Lightweight Alternate Icons (120x120 @2x & 180x180 @3x opaque PNGs in AlternateIcons/ + CFBundleAlternateIcons)
+    alt_icon_names = [
+        "AppIconChristmas", "AppIconTet", "AppIconMidAutumn",
         "AppIconOcean", "AppIconSpace", "AppIconSuperhero", "AppIconDinosaur"
     ]
-    png_checked = 0
-    icon_err = []
-    for iset in expected_icon_sets:
-        sdir = ASSETS_DIR / f"{iset}.appiconset"
-        cjson = sdir / "Contents.json"
-        if not cjson.exists():
-            icon_err.append(f"Missing {iset}/Contents.json")
-            continue
-        meta = json.loads(cjson.read_text(encoding="utf-8"))
-        for entry in meta.get("images", []):
-            p = sdir / entry["filename"]
+    alt_dir_path = ROOT / "AlternateIcons"
+    alt_png_checked = 0
+    for alt_name in alt_icon_names:
+        # Ensure heavy 1024x1024 alternate .appiconset was removed from Assets.xcassets
+        if (ASSETS_DIR / f"{alt_name}.appiconset").exists():
+            icon_err.append(f"Legacy bloated {alt_name}.appiconset still in Assets.xcassets")
+        for suffix, expected_px in (("@2x", 120), ("@3x", 180)):
+            p = alt_dir_path / f"{alt_name}{suffix}.png"
             if not p.exists():
-                icon_err.append(f"Missing {p}")
+                icon_err.append(f"Missing {p.name}")
                 continue
             info = read_png_info(p)
-            if not info or info["has_alpha"]:
-                icon_err.append(f"Invalid or alpha PNG: {p}")
-            png_checked += 1
-    check(not icon_err and png_checked in (8, 144), f"All 8 AppIcon sets ({png_checked} opaque PNGs, Single-Size 1024x1024) verified", f"AppIcon errors: {icon_err[:5]}")
+            if not info or info["has_alpha"] or info["width"] != expected_px or info["height"] != expected_px:
+                icon_err.append(f"Invalid alternate PNG {p.name}: {info}")
+            else:
+                alt_png_checked += 1
+
+    iphone_alts = plist.get("CFBundleIcons", {}).get("CFBundleAlternateIcons", {})
+    ipad_alts = plist.get("CFBundleIcons~ipad", {}).get("CFBundleAlternateIcons", {})
+    for alt_name in alt_icon_names:
+        if iphone_alts.get(alt_name, {}).get("CFBundleIconFiles") != [alt_name]:
+            icon_err.append(f"Info.plist CFBundleIcons missing {alt_name}")
+        if ipad_alts.get(alt_name, {}).get("CFBundleIconFiles") != [alt_name]:
+            icon_err.append(f"Info.plist CFBundleIcons~ipad missing {alt_name}")
+
+    if "path: AlternateIcons" not in pyml_text or "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: NO" not in pyml_text:
+        icon_err.append("project.yml missing AlternateIcons flat resource group or INCLUDE_ALL=NO")
+
+    check(
+        primary_ok and alt_png_checked == 14 and not icon_err,
+        f"Hybrid AppIcons verified: 1 primary 1024px + 7 CFBundleAlternateIcons ({alt_png_checked}/14 opaque 120px & 180px PNGs)",
+        f"AppIcon errors: {icon_err[:5]}",
+    )
 
     for imgset in ("BapBoAvatar.imageset", "BapBoWordmark.imageset"):
         check((ASSETS_DIR / imgset / "Contents.json").exists(), f"Brand asset {imgset} present", f"Missing {imgset}")

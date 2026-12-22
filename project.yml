@@ -10,12 +10,11 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "4.0.0"
-    CURRENT_PROJECT_VERSION: "37"
+    CURRENT_PROJECT_VERSION: "38"
     INFOPLIST_FILE: Info.plist
     PRODUCT_BUNDLE_IDENTIFIER: com.minhvuongtech.bapbotv
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-    ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconChristmas AppIconTet AppIconMidAutumn AppIconOcean AppIconSpace AppIconSuperhero AppIconDinosaur"
+    ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: NO
     ASSETCATALOG_COMPILER_OPTIMIZATION: "space"
     DEAD_CODE_STRIPPING: YES
   configs:
@@ -38,14 +37,16 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: AlternateIcons
+        buildPhase: resources
+        type: group
     settings:
       base:
         PRODUCT_NAME: BapBoTV
         INFOPLIST_FILE: Info.plist
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconChristmas AppIconTet AppIconMidAutumn AppIconOcean AppIconSpace AppIconSuperhero AppIconDinosaur"
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: NO
         ASSETCATALOG_COMPILER_OPTIMIZATION: "space"
         DEAD_CODE_STRIPPING: YES
         CODE_SIGN_IDENTITY: ""
