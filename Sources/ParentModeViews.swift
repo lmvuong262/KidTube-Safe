@@ -591,11 +591,14 @@ private struct ParentChannelsManagerView: View {
                                         Image(systemName: added ? "checkmark" : "plus")
                                             .font(.system(size: 14, weight: .black))
                                             .foregroundStyle(added ? Color.green : Color.white)
-                                            .frame(width: 34, height: 34)
+                                            .frame(width: 36, height: 36)
                                             .background(added ? Color.green.opacity(0.16) : accent)
                                             .clipShape(Circle())
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(TactileControlButtonStyle())
+                                    .accessibilityLabel(added ? (store.language == .vi ? "Xóa kênh \(result.title)" : "Remove \(result.title)") : (store.language == .vi ? "Thêm kênh \(result.title)" : "Add \(result.title)"))
                                 }
                                 .padding(9)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -845,12 +848,15 @@ private struct ParentChannelsManagerView: View {
                                     }
                                 } label: {
                                     Image(systemName: "ellipsis")
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(.secondary)
-                                        .frame(width: 30, height: 30)
+                                        .frame(width: 34, height: 34)
                                         .background(Color(uiColor: .secondarySystemFill))
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
+                                .accessibilityLabel(store.language == .vi ? "Tùy chọn kênh \(ch.name)" : "Channel Options")
                             }
 
                             // Row 2: Category Picker + Display Mode Menu
@@ -2511,12 +2517,15 @@ private struct ParentKidsTimeView: View {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 14, weight: .black))
                                     .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 36, height: 36)
                                     .background(accent)
                                     .clipShape(Circle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
                             .disabled(newChildName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .accessibilityLabel(store.language == .vi ? "Tạo hồ sơ bé" : "Create Child Profile")
                         }
                     }
                     .padding(12)
@@ -3239,14 +3248,17 @@ private struct ParentThemesAndSettingsView: View {
                                     }
                                 } label: {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 13, weight: .black))
+                                        .font(.system(size: 14, weight: .black))
                                         .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 36, height: 36)
                                         .background(accent)
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
                                 .disabled(syncCodeInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .accessibilityLabel(store.language == .vi ? "Nhập mã đồng bộ" : "Import Sync Code")
                             }
                         }
 
@@ -3607,13 +3619,16 @@ private struct ParentThemesAndSettingsView: View {
                             store.showToast(store.language == .vi ? "Đã chép thông tin phiên bản." : "Version info copied.", isError: false)
                         } label: {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 34, height: 34)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .clipShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityLabel(store.language == .vi ? "Sao chép thông tin phiên bản" : "Copy Version Info")
                     }
 
                     Divider().opacity(0.5)

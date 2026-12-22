@@ -354,8 +354,8 @@ final class DownsampledImageCache: @unchecked Sendable {
         failedLock.lock()
         failedURLs.removeAll()
         failedLock.unlock()
-        Task {
-            await coalescer.cancelAll()
+        Task { [weak self] in
+            await self?.coalescer.cancelAll()
         }
     }
 

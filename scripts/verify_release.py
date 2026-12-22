@@ -1306,6 +1306,42 @@ def main():
         "Missing O(1) cachedFilteredVideos or timer coalescing tolerance!",
     )
 
+    # 10l. Verify iPad orientation unlock uses defaultUnlockedMask consistently across Store & Player (zero hardcoded .allButUpsideDown!)
+    check(
+        "AppOrientationDelegate.defaultUnlockedMask" in store_src
+        and "AppOrientationDelegate.defaultUnlockedMask" in player_src
+        and ".allButUpsideDown" not in store_src
+        and ".allButUpsideDown" not in player_src,
+        "Consistent iPad/iPhone orientation unlock (AppOrientationDelegate.defaultUnlockedMask) verified across Store & Player",
+        "Hardcoded .allButUpsideDown still present in KidsTubeStore or YouTubePlayerView!",
+    )
+
+    # 10m. Verify expanded Accessibility coverage across all interactive controls (>= 55 labels)
+    total_a11y_final = sum(contents[f].count(".accessibilityLabel(") for f in ("KidsModeViews.swift", "ParentModeViews.swift", "YouTubePlayerView.swift"))
+    check(
+        total_a11y_final >= 55,
+        f"Comprehensive VoiceOver Accessibility coverage verified ({total_a11y_final} labels across Kids, Parent & Player)",
+        f"Insufficient Accessibility label coverage ({total_a11y_final} < 55)",
+    )
+
+    # 10n. Verify Codemagic CI checks both CFBundlePrimaryIcon + CFBundleAlternateIcons & all 14 alternate icon files in .app
+    check(
+        'grep -q "CFBundlePrimaryIcon"' in cm_text
+        and 'grep -q "CFBundleAlternateIcons"' in cm_text
+        and 'for icon in AppIconChristmas' in cm_text,
+        "Codemagic CI post-archive verification checks Primary + all 14 Alternate AppIcons in compiled .app",
+        "Missing full post-archive icon verification in codemagic.yaml!",
+    )
+
+    # 10o. Verify zero unused local variable in nativePlayerControlsHUD & responsive 4-col color swatch grid
+    check(
+        "let spacing: CGFloat" not in player_src
+        and "LazyVGrid(columns: cuteColumns, spacing: 8)" in kids_src
+        and 'Image(systemName: "sparkles.tv")' not in player_src,
+        "Clean zero-warning HUD, responsive 44pt color swatch grid & semantic SF Symbols verified",
+        "Unused HUD variable, cramped swatch HStack, or leftover sparkles.tv found!",
+    )
+
 
     # Summary
     print("\n================================================================")

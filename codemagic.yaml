@@ -33,8 +33,11 @@ workflows:
 
           APP_PATH="build/BapBoTV.xcarchive/Products/Applications/BapBoTV.app"
           test -d "$APP_PATH"
-          test -f "$APP_PATH/AppIconChristmas@2x.png"
-          test -f "$APP_PATH/AppIconChristmas@3x.png"
+          for icon in AppIconChristmas AppIconTet AppIconMidAutumn AppIconOcean AppIconSpace AppIconSuperhero AppIconDinosaur; do
+            test -f "$APP_PATH/${icon}@2x.png"
+            test -f "$APP_PATH/${icon}@3x.png"
+          done
+          plutil -p "$APP_PATH/Info.plist" | grep -q "CFBundlePrimaryIcon"
           plutil -p "$APP_PATH/Info.plist" | grep -q "CFBundleAlternateIcons"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/

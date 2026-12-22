@@ -2854,7 +2854,6 @@ struct KidsPlayerOverlay: View {
         let sideBtnSize: CGFloat = isLandscape ? 40 : 34
         let skipBtnSize: CGFloat = isLandscape ? 46 : 40
         let playBtnSize: CGFloat = isLandscape ? 62 : 54
-        let spacing: CGFloat = isLandscape ? 24 : 16
 
         return ZStack {
             LinearGradient(
@@ -2872,8 +2871,8 @@ struct KidsPlayerOverlay: View {
             }
 
             // Strictly Symmetrical 5-Slot Row: [Restart] [-10s] [Play/Pause] [+10s] [Next]
-            // Guarantees Play/Pause is mathematically centered at 50% horizontal width!
-            HStack(spacing: spacing) {
+            // Guarantees Play/Pause is mathematically centered at 50% horizontal width with >=44pt hit targets!
+            HStack(spacing: isLandscape ? 18 : 8) {
                 Button {
                     HapticFeedback.selectionChanged()
                     engine.restartVideo()
@@ -2885,8 +2884,11 @@ struct KidsPlayerOverlay: View {
                         .frame(width: sideBtnSize, height: sideBtnSize)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Phát lại từ đầu" : "Restart Video")
 
                 Button {
                     triggerSkip(seconds: -10, isRight: false)
@@ -2898,8 +2900,11 @@ struct KidsPlayerOverlay: View {
                         .frame(width: skipBtnSize, height: skipBtnSize)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
+                        .frame(width: max(44, skipBtnSize), height: max(44, skipBtnSize))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Tua lùi 10 giây" : "Rewind 10 seconds")
 
                 Button {
                     HapticFeedback.impactLight()
@@ -2921,6 +2926,7 @@ struct KidsPlayerOverlay: View {
                         .clipShape(Circle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(engine.isPlaying ? (store.language == .vi ? "Tạm dừng" : "Pause") : (store.language == .vi ? "Phát" : "Play"))
 
                 Button {
                     triggerSkip(seconds: 10, isRight: true)
@@ -2932,8 +2938,11 @@ struct KidsPlayerOverlay: View {
                         .frame(width: skipBtnSize, height: skipBtnSize)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
+                        .frame(width: max(44, skipBtnSize), height: max(44, skipBtnSize))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Tua tới 10 giây" : "Forward 10 seconds")
 
                 if hasNext {
                     Button {
@@ -2946,10 +2955,13 @@ struct KidsPlayerOverlay: View {
                             .frame(width: sideBtnSize, height: sideBtnSize)
                             .background(Color.black.opacity(0.45))
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Video tiếp theo" : "Next Video")
                 } else {
-                    Color.clear.frame(width: sideBtnSize, height: sideBtnSize)
+                    Color.clear.frame(width: 44, height: 44)
                 }
             }
 
@@ -3295,11 +3307,14 @@ struct KidsPlayerOverlay: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .black))
                             .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 30, height: 30)
+                            .frame(width: 32, height: 32)
                             .background(Color.white.opacity(0.14))
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Đóng cài đặt video" : "Close Video Settings")
                 }
 
                 // 2-Tab Selector: Độ phân giải | Chú thích
@@ -3414,7 +3429,7 @@ struct KidsPlayerOverlay: View {
             .padding(.bottom, 4)
 
             HStack(spacing: 6) {
-                Image(systemName: "sparkles.tv")
+                Image(systemName: "tv")
                     .font(.caption)
                     .foregroundStyle(accent)
                 Text(
@@ -3763,18 +3778,22 @@ struct KidsPlayerOverlay: View {
                             }
 
                             Button {
+                                HapticFeedback.selectionChanged()
                                 store.toggleFavorite(video)
                                 scheduleAutoHideControls()
                             } label: {
                                 Image(systemName: store.isFavorite(video.id) ? "heart.fill" : "heart")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 15, weight: .bold))
                                     .foregroundStyle(store.isFavorite(video.id) ? accent : .white)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 36, height: 36)
                                     .background(Color.black.opacity(0.58))
                                     .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.9))
                                     .clipShape(Circle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.isFavorite(video.id) ? (store.language == .vi ? "Bỏ yêu thích" : "Remove Favorite") : (store.language == .vi ? "Yêu thích video" : "Favorite Video"))
 
                             if !related.isEmpty {
                                 Button {
@@ -3785,14 +3804,17 @@ struct KidsPlayerOverlay: View {
                                     }
                                 } label: {
                                     Image(systemName: showUpNextDrawer ? "chevron.down" : "rectangle.stack.fill")
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 36, height: 36)
                                         .background(showUpNextDrawer ? accent : Color.black.opacity(0.58))
                                         .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.9))
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(store.language == .vi ? "Danh sách video liên quan" : "Related Videos")
                             }
                         }
                     }
@@ -3828,9 +3850,12 @@ struct KidsPlayerOverlay: View {
                             } label: {
                                 Image(systemName: "chevron.down.circle.fill")
                                     .font(.title3)
-                                    .foregroundStyle(.white.opacity(0.8))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Đóng danh sách liên quan" : "Close Related Videos")
                         }
                         .padding(.horizontal, 18)
                     }
@@ -3946,7 +3971,7 @@ struct KidsPlayerOverlay: View {
         showControls = false
         showUpNextDrawer = false
         showSettingsPanel = false
-        if AppOrientationDelegate.orientationLock != .allButUpsideDown {
+        if AppOrientationDelegate.orientationLock != AppOrientationDelegate.defaultUnlockedMask {
             requestOrientation(landscape: false)
         }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -4105,7 +4130,7 @@ struct KidsPlayerOverlay: View {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 if AppOrientationDelegate.orientationLock == .portrait {
-                    AppOrientationDelegate.orientationLock = .allButUpsideDown
+                    AppOrientationDelegate.orientationLock = AppOrientationDelegate.defaultUnlockedMask
                 }
             }
         }

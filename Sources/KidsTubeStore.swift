@@ -246,8 +246,8 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func triggerManualFamilySync() {
-        Task {
-            await familySync.syncNow(pushIfNewer: true)
+        Task { [weak self] in
+            await self?.familySync.syncNow(pushIfNewer: true)
         }
     }
 
@@ -871,7 +871,7 @@ final class KidsTubeStore: ObservableObject {
 
     func stopActivePlayback() {
         PersistentYouTubePlayerEngine.shared.stopAndPark()
-        AppOrientationDelegate.applyOrientation(.allButUpsideDown)
+        AppOrientationDelegate.applyOrientation(AppOrientationDelegate.defaultUnlockedMask)
         isPlayerMinimized = false
         activeVideo = nil
     }
@@ -884,8 +884,8 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func pullToRefreshFeed() {
-        Task {
-            await pullToRefreshFeedAsync()
+        Task { [weak self] in
+            await self?.pullToRefreshFeedAsync()
         }
     }
 
@@ -1842,8 +1842,8 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func syncAllApprovedChannels(silent: Bool = false) {
-        Task {
-            await syncAllApprovedChannelsAsync(silent: silent, rotateFeedOnManualRefresh: !silent)
+        Task { [weak self] in
+            await self?.syncAllApprovedChannelsAsync(silent: silent, rotateFeedOnManualRefresh: !silent)
         }
     }
 

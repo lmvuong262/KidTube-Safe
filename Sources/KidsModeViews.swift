@@ -564,21 +564,25 @@ struct KidsTubeRootView: View {
                 // Subtle floating reveal button when chrome is hidden in Full-Content Mode
                 if isChromeHidden {
                     Button {
+                        HapticFeedback.selectionChanged()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                             isChromeHidden = false
                         }
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 13, weight: .black))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(.ultraThinMaterial)
                             .clipShape(Circle())
                             .shadow(color: Color.black.opacity(0.12), radius: 5, y: 2)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 8)
-                    .padding(.trailing, 14)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityLabel(store.language == .vi ? "Hiện thanh công cụ" : "Show Navigation Bar")
+                    .padding(.top, 4)
+                    .padding(.trailing, 10)
                     .transition(.scale.combined(with: .opacity))
                 }
             }
@@ -1145,9 +1149,9 @@ struct KidsTubeRootView: View {
                             .background(Color(uiColor: .systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(LinearGradient(colors: store.festiveTheme.cardBorderColors(for: colorScheme), startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: store.festiveTheme == .classic ? 0.6 : 1.4))
-                            .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+                            .shadow(color: store.festiveTheme == .classic ? Color.clear : Color.black.opacity(0.05), radius: 5, y: 2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -1226,9 +1230,9 @@ struct KidsTubeRootView: View {
                                             lineWidth: store.festiveTheme == .classic ? 0.6 : 1.3
                                         )
                                 )
-                                .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+                                .shadow(color: store.festiveTheme == .classic ? Color.clear : Color.black.opacity(0.05), radius: 5, y: 2)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
                         }
                     }
                     .padding(.horizontal, 14)
@@ -2075,7 +2079,7 @@ struct ChildProfileEditorSheet: View {
                         )
                         .font(.system(.subheadline, design: .rounded).weight(.heavy))
 
-                        HStack(spacing: 10) {
+                        LazyVGrid(columns: cuteColumns, spacing: 8) {
                             ForEach(ChildProfile.avatarColorSwatches, id: \.self) { hex in
                                 let active = selectedHex.uppercased() == hex.uppercased()
                                 Button {
@@ -2084,7 +2088,7 @@ struct ChildProfileEditorSheet: View {
                                 } label: {
                                     Circle()
                                         .fill(ColorHex.color(from: hex))
-                                        .frame(width: 32, height: 32)
+                                        .frame(width: 34, height: 34)
                                         .overlay(
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 12, weight: .black))
@@ -2096,11 +2100,14 @@ struct ChildProfileEditorSheet: View {
                                                 .stroke(Color.primary, lineWidth: active ? 2.2 : 0)
                                                 .padding(-3)
                                         )
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(store.language == .vi ? "Chọn màu viền #\(hex)" : "Select rim color #\(hex)")
+                                .accessibilityAddTraits(active ? .isSelected : [])
                             }
                         }
-                        .frame(maxWidth: .infinity)
                     }
                     .padding(14)
                     .background(Color(uiColor: .systemBackground))
