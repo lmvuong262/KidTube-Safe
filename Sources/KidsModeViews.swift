@@ -167,7 +167,7 @@ struct KidsTubeRootView: View {
                     VStack {
                         Spacer()
                         floatingBottomNavBar
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 10)
                             .padding(.bottom, 8)
                     }
                     .frame(width: safeW, height: safeH)
@@ -221,7 +221,6 @@ struct KidsTubeRootView: View {
                 }
             }
             .frame(width: safeW, height: safeH, alignment: .topLeading)
-            .clipped()
         }
         .preferredColorScheme(store.themeMode.colorScheme)
         .onChange(of: store.searchQuery) { query in
@@ -1762,7 +1761,7 @@ private struct KidsVideoCard: View, Equatable {
             .accessibilityLabel(video.title)
 
             // 2. Metadata Row: Title/Channel Tap Area + Sibling 44x44pt Favorite Button
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 2) {
                 Button(action: onTap) {
                     HStack(alignment: .top, spacing: 9) {
                         ZStack {
@@ -1811,7 +1810,6 @@ private struct KidsVideoCard: View, Equatable {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .offset(x: 6, y: -6)
                 .accessibilityLabel(
                     language == .vi
                         ? (isFavorite ? "Bỏ yêu thích \(video.title)" : "Thêm vào yêu thích \(video.title)")

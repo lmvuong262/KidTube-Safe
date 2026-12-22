@@ -2159,7 +2159,8 @@ private struct NativePlayerScrubberBar: View {
     let isMuted: Bool
     let captionsEnabled: Bool
     let qualityBadgeText: String
-    let hPad: CGFloat
+    let leadingPad: CGFloat
+    let trailingPad: CGFloat
     let bottomPad: CGFloat
     @Binding var isScrubbing: Bool
     let onBeginScrub: () -> Void
@@ -2302,7 +2303,8 @@ private struct NativePlayerScrubberBar: View {
                 .accessibilityLabel(isLandscape ? "Thu nhỏ toàn màn hình" : "Xem toàn màn hình")
             }
         }
-        .padding(.horizontal, hPad)
+        .padding(.leading, leadingPad)
+        .padding(.trailing, trailingPad)
         .padding(.bottom, bottomPad)
     }
 
@@ -2367,7 +2369,8 @@ struct KidsPlayerOverlay: View {
         let portraitPlayerHeight = max(1, safeW * 9.0 / 16.0)
         let fullScreenWidth = max(1, safeW + safeAreaInsets.leading + safeAreaInsets.trailing)
         let fullScreenHeight = max(1, safeH + safeAreaInsets.top + safeAreaInsets.bottom)
-        let landscapeHorizontalOffset = (safeAreaInsets.trailing - safeAreaInsets.leading) / 2.0
+        // ZStack uses .topLeading (origin at safeAreaInsets.leading), so -safeAreaInsets.leading aligns flush to physical x = 0!
+        let landscapeHorizontalOffset = -safeAreaInsets.leading
 
         // Floating Mini-Player Geometry (16:9 Docked Bottom-Right Like YouTube!)
         let miniW: CGFloat = isPad ? 256 : min(180, safeW * 0.46)
@@ -2415,7 +2418,8 @@ struct KidsPlayerOverlay: View {
             // 1. Background & Portrait Details — NOT mounted when minimized so entire screen behind mini-player is 100% interactive!
             if !isMinimized {
                 Color.black
-                    .ignoresSafeArea()
+                    .frame(width: fullScreenWidth, height: fullScreenHeight)
+                    .offset(x: -safeAreaInsets.leading, y: -safeAreaInsets.top)
                     .opacity(expandedChromeOpacity)
                     .allowsHitTesting(dragProgress < 0.5)
 
@@ -2849,8 +2853,9 @@ struct KidsPlayerOverlay: View {
         onNext: @escaping () -> Void,
         insets: EdgeInsets
     ) -> some View {
-        let hPad: CGFloat = isLandscape ? max(22, max(insets.leading, insets.trailing) + 14) : 14
-        let bottomPad: CGFloat = isLandscape ? max(16, insets.bottom + 10) : 10
+        let leadingPad: CGFloat = isLandscape ? max(20, insets.leading + 12) : 14
+        let trailingPad: CGFloat = isLandscape ? max(20, insets.trailing + 12) : 14
+        let bottomPad: CGFloat = isLandscape ? max(16, insets.bottom + 8) : 10
         let sideBtnSize: CGFloat = isLandscape ? 40 : 34
         let skipBtnSize: CGFloat = isLandscape ? 46 : 40
         let playBtnSize: CGFloat = isLandscape ? 62 : 54
@@ -2977,7 +2982,8 @@ struct KidsPlayerOverlay: View {
                     qualityBadgeText: engine.selectedQuality == .auto
                         ? (engine.activePlaybackQuality == .auto ? "Auto" : engine.activePlaybackQuality.shortBadge)
                         : engine.selectedQuality.shortBadge,
-                    hPad: hPad,
+                    leadingPad: leadingPad,
+                    trailingPad: trailingPad,
                     bottomPad: bottomPad,
                     isScrubbing: $isScrubbing,
                     onBeginScrub: {
@@ -3107,13 +3113,16 @@ struct KidsPlayerOverlay: View {
                 Text(store.language == .vi ? "Bật tiếng" : "Unmute")
                     .font(.system(.caption, design: .rounded).weight(.bold))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
             .background(accent)
             .foregroundStyle(.white)
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileControlButtonStyle())
+        .accessibilityLabel(store.language == .vi ? "Bật tiếng video" : "Unmute Video")
     }
 
     private func portraitBody(related: [ManagedVideo]) -> some View {
@@ -3140,43 +3149,47 @@ struct KidsPlayerOverlay: View {
 
                             Spacer(minLength: 4)
 
-                            // Quick Resolution & Captions Action Pills right under video title
+                            // Quick Resolution & Captions Action Buttons (Consistent Native Rounded-Rects)
                             Button {
                                 openSettingsPanel(tab: .quality)
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 11, weight: .bold))
                                     Text(engine.selectedQuality == .auto
                                          ? (engine.activePlaybackQuality == .auto ? "Auto" : engine.activePlaybackQuality.shortBadge)
                                          : engine.selectedQuality.shortBadge)
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .font(.system(.caption, design: .rounded).weight(.bold))
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.white.opacity(0.13))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .clipShape(Capsule())
+                                .frame(minHeight: 34)
+                                .background(Color.white.opacity(0.14))
+                                .foregroundStyle(.white.opacity(0.94))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Chọn độ phân giải video" : "Video Quality")
 
                             Button {
                                 openSettingsPanel(tab: .captions)
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: engine.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 11, weight: .bold))
                                     Text(store.language == .vi ? "Chú thích" : "CC")
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .font(.system(.caption, design: .rounded).weight(.bold))
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(engine.captionsEnabled ? accent.opacity(0.28) : Color.white.opacity(0.13))
-                                .overlay(Capsule().stroke(engine.captionsEnabled ? accent : Color.clear, lineWidth: 1))
-                                .foregroundStyle(engine.captionsEnabled ? .white : .white.opacity(0.92))
-                                .clipShape(Capsule())
+                                .frame(minHeight: 34)
+                                .background(engine.captionsEnabled ? accent.opacity(0.28) : Color.white.opacity(0.14))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(engine.captionsEnabled ? accent : Color.clear, lineWidth: 1))
+                                .foregroundStyle(.white.opacity(0.94))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Cài đặt chú thích video" : "Caption Settings")
                         }
                     }
                     .padding(.horizontal, 16)
@@ -3756,13 +3769,15 @@ struct KidsPlayerOverlay: View {
                                     .font(.system(.footnote, design: .rounded).weight(.bold))
                             }
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .frame(height: 36)
                             .background(Color.black.opacity(0.58))
                             .foregroundStyle(.white)
-                            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.9))
-                            .clipShape(Capsule())
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 0.9))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileControlButtonStyle())
 
                         Text(video.title)
                             .font(.system(.footnote, design: .rounded).weight(.bold))

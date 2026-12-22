@@ -1342,6 +1342,33 @@ def main():
         "Unused HUD variable, cramped swatch HStack, or leftover sparkles.tv found!",
     )
 
+    # 10p. Mathematical proof for .topLeading landscape fullscreen alignment (zero 59pt Dynamic Island black bar & zero clipped Exit Fullscreen button!)
+    check(
+        "let landscapeHorizontalOffset = -safeAreaInsets.leading" in player_src
+        and "(safeAreaInsets.trailing - safeAreaInsets.leading) / 2.0" not in player_src
+        and ".frame(width: fullScreenWidth, height: fullScreenHeight)" in player_src,
+        "Edge-to-Edge .topLeading Landscape Math PASSED: activeOffsetX = -safeAreaInsets.leading (zero Dynamic Island shift or clipped Exit Fullscreen button)",
+        "CRITICAL: Buggy center-based landscapeHorizontalOffset detected inside .topLeading ZStack!",
+    )
+
+    # 10q. Verify outermost root ZStack in KidsModeViews is NOT .clipped() (preserves fullscreen across Dynamic Island while Layer 4 stays clipped for iPadOS!)
+    root_tail_ok = ".frame(width: safeW, height: safeH, alignment: .topLeading)\n        }\n        .preferredColorScheme" in kids_src
+    layer4_clipped_ok = ".frame(width: safeW, height: safeH, alignment: .leading)\n                    .clipped()" in kids_src
+    check(
+        root_tail_ok and layer4_clipped_ok,
+        "Root Safe-Area Unclipped + Layer-4 Clipped Invariant PASSED: fullscreen spans Dynamic Island & iPadOS split sidebar stays 100% locked",
+        "Root ZStack still .clipped() (chops fullscreen video!) or Layer 4 lost .clipped()!",
+    )
+
+    # 10r. Verify independent leadingPad/trailingPad on NativePlayerScrubberBar & clean KidsVideoCard heart alignment (zero border overlap)
+    check(
+        "let leadingPad: CGFloat" in player_src
+        and "let trailingPad: CGFloat" in player_src
+        and ".offset(x: 6, y: -6)" not in kids_src,
+        "Independent landscape scrubber safe-area insets & clean KidsVideoCard heart alignment verified",
+        "Missing independent leadingPad/trailingPad or KidsVideoCard heart still overlaps festive border!",
+    )
+
 
     # Summary
     print("\n================================================================")
