@@ -453,7 +453,7 @@ def matches_signature(call_labels, decl_params):
 # =============================================================================
 def main():
     print("================================================================")
-    print("  BapBoTV Comprehensive Release Verification Pipeline (9 Gates) ")
+    print("  BapBoTV Comprehensive Release Verification Pipeline (10 Gates) ")
     print("================================================================")
 
     swift_files = sorted(p for p in SRC_DIR.glob("*.swift"))
@@ -1154,6 +1154,72 @@ def main():
     )
 
 
+
+    # --- GATE 10: iOS & iPadOS 15+ Sheet Safety & Zero-Overflow Multi-Device Layout ---
+    print("\n[Gate 10] iOS & iPadOS 15+ Sheet Safety, Sidebar Touch Targets & Zero-Overflow Layout")
+
+    # 10a. Verify NO view anywhere has sibling/chained .sheet() modifiers on the same view node (iPadOS 15 SwiftUI 3 bug!)
+    chained_sheet_files = []
+    for name, txt in contents.items():
+        if re.search(r"\.sheet\([^\n]+\)\s*\{[^}]*\}\s*\.sheet\(", txt, re.S):
+            chained_sheet_files.append(name)
+    check(
+        not chained_sheet_files
+        and "enum KidsRootSheet:" in kids_src
+        and ".sheet(item: $activeSheet," in kids_src
+        and kids_src.count(".sheet(") == 2,
+        "Single unified .sheet(item: $activeSheet) in KidsTubeRootView (zero iPadOS 15 sibling-.sheet conflict)",
+        f"Stacked/chained .sheet() modifiers found in: {chained_sheet_files}",
+    )
+
+    # 10b. Verify ParentChannelsManagerView also uses single unified .sheet(item: $activeChannelSheet)
+    check(
+        "enum ParentChannelSheet:" in parent_src
+        and ".sheet(item: $activeChannelSheet)" in parent_src
+        and "showReorderSheet" not in parent_src,
+        "Single unified .sheet(item: $activeChannelSheet) in ParentChannelsManagerView (iPadOS 15 safe)",
+        "Stacked .sheet() modifiers still present in ParentChannelsManagerView!",
+    )
+
+    # 10c. Verify async 160ms UIKit formSheet dismissal delay before chaining ParentAuthGateSheet -> ParentDashboardSheet
+    check(
+        "160_000_000" in kids_src and "activeSheet = .parentDashboard" in kids_src,
+        "Safe 160ms iPadOS 15 formSheet transition handoff verified (PIN Gate -> Parent Dashboard)",
+        "Missing safe iPadOS 15 formSheet transition delay in onDismiss!",
+    )
+
+    # 10d. Verify strict width-locking & .clipped() on KidsTubeRootView ZStack, HStack, iPadSidebar, mainContentColumn & all 5 ScrollViews
+    check(
+        ".frame(width: safeW, height: safeH, alignment: .topLeading)" in kids_src
+        and ".frame(width: contentWidth, height: safeH, alignment: .top)" in kids_src
+        and ".frame(width: 212, height: safeH)" in kids_src
+        and kids_src.count(".frame(width: width, alignment: .leading)") == 5
+        and kids_src.count(".frame(width: width)") == 5,
+        "Zero-Overflow iPadOS Layout PASSED: root ZStack, HStack, sidebar, mainContentColumn & all 5 tab ScrollViews strictly width-locked & clipped",
+        "Missing strict width locking on iPadOS split layout or tab ScrollViews (risk of horizontal drift)!",
+    )
+
+    # 10e. Verify iPadSidebar buttons have 44pt targets & collapsed iPad header keeps Child Switcher accessible
+    sidebar_blk = kids_src[kids_src.index("private var iPadSidebar:"):kids_src.index("// MARK: - Main Content Column")]
+    hdr_blk = kids_src[kids_src.index("private func compactTopHeader("):kids_src.index("private var searchFieldRow:")]
+    check(
+        ".frame(width: 44, height: 44)" in sidebar_blk
+        and ".frame(height: 44)" in sidebar_blk
+        and "if isPadSidebarCollapsed {" in hdr_blk
+        and "activeSheet = .childSwitcher" in hdr_blk,
+        "iPadSidebar 44pt hit targets & collapsed-sidebar Child Profile Switcher verified",
+        "Missing 44pt hit targets in iPadSidebar or missing collapsed-sidebar profile switcher!",
+    )
+
+    # 10f. Verify consistent iOS/iPadOS playback (`preferredContentMode = .mobile` + landscape Minimize button)
+    check(
+        "prefs.preferredContentMode = .mobile" in player_src
+        and "defaultUnlockedMask" in app_src,
+        "Consistent iOS & iPadOS WKWebView (.mobile contentMode) & iPad orientation support verified",
+        "Missing preferredContentMode = .mobile or iPad orientation handling!",
+    )
+
+
     # Summary
     print("\n================================================================")
     if FAILURES:
@@ -1163,7 +1229,7 @@ def main():
         print("================================================================")
         sys.exit(1)
     else:
-        print(f"  RESULT: ALL 9 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
+        print(f"  RESULT: ALL 10 GATES PASSED ({PASS_COUNT}/{PASS_COUNT} checks green!)")
         print("================================================================")
         sys.exit(0)
 

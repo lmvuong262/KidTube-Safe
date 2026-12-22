@@ -9,7 +9,7 @@ workflows:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
     scripts:
-      - name: Run 9-Gate Pre-Build Verification Suite
+      - name: Run 10-Gate Pre-Build Verification Suite
         script: |
           set -e
           python3 scripts/verify_release.py

@@ -48,7 +48,7 @@ struct ParentAuthGateSheet: View {
     var body: some View {
         NavigationView {
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 18) {
+                VStack(spacing: 14) {
                     VStack(spacing: 6) {
                         Image(systemName: lockoutSeconds > 0 ? "lock.fill" : "lock.shield.fill")
                             .font(.system(size: 32, weight: .semibold))
@@ -100,7 +100,7 @@ struct ParentAuthGateSheet: View {
                     }
 
                     // Native 3x4 Circular PIN Keypad
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         ForEach([[1, 2, 3], [4, 5, 6], [7, 8, 9]], id: \.self) { row in
                             HStack(spacing: 22) {
                                 ForEach(row, id: \.self) { digit in
@@ -123,7 +123,7 @@ struct ParentAuthGateSheet: View {
                                     Image(systemName: "arrow.uturn.backward")
                                         .font(.system(size: 20, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                        .frame(width: 64, height: 64)
+                                        .frame(width: 60, height: 60)
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(TactileControlButtonStyle())
@@ -135,14 +135,14 @@ struct ParentAuthGateSheet: View {
                                     Image(systemName: "faceid")
                                         .font(.system(size: 24, weight: .medium))
                                         .foregroundStyle(accent)
-                                        .frame(width: 64, height: 64)
+                                        .frame(width: 60, height: 60)
                                         .background(accent.opacity(0.10))
                                         .clipShape(Circle())
                                 }
                                 .buttonStyle(TactileControlButtonStyle())
                                 .accessibilityLabel(ParentalSecurityVault.biometricLabel())
                             } else {
-                                Color.clear.frame(width: 64, height: 64)
+                                Color.clear.frame(width: 60, height: 60)
                             }
 
                             pinKeypadButton(label: "0") {
@@ -156,7 +156,7 @@ struct ParentAuthGateSheet: View {
                                 Image(systemName: "delete.left.fill")
                                     .font(.system(size: 20, weight: .semibold))
                                     .foregroundStyle(activeDigits.isEmpty ? Color(uiColor: .tertiaryLabel) : Color.primary)
-                                    .frame(width: 64, height: 64)
+                                    .frame(width: 60, height: 60)
                                     .contentShape(Circle())
                             }
                             .buttonStyle(TactileControlButtonStyle())
@@ -241,7 +241,7 @@ struct ParentAuthGateSheet: View {
             Text(label)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 64, height: 64)
+                .frame(width: 60, height: 60)
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(Circle())
         }
@@ -457,6 +457,18 @@ struct ParentDashboardSheet: View {
 
 // MARK: - Tab 1: Modern Visual YouTube Channel Search & Manager
 
+private enum ParentChannelSheet: Identifiable {
+    case reorder
+    case playlistPicker(ManagedChannel)
+
+    var id: String {
+        switch self {
+        case .reorder: return "reorder_channels"
+        case .playlistPicker(let ch): return "playlist_\(ch.id)"
+        }
+    }
+}
+
 private struct ParentChannelsManagerView: View {
     @ObservedObject var store: KidsTubeStore
 
@@ -468,8 +480,7 @@ private struct ParentChannelsManagerView: View {
     @State private var quickAddMode: ChannelModerationMode = .modeAAuto
     @State private var localFilter = ""
     @State private var showCuratedStrip = true
-    @State private var showReorderSheet = false
-    @State private var playlistPickerChannel: ManagedChannel? = nil
+    @State private var activeChannelSheet: ParentChannelSheet? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
 
@@ -674,7 +685,7 @@ private struct ParentChannelsManagerView: View {
                         if let firstCh = store.channels.first {
                             Button {
                                 HapticFeedback.selectionChanged()
-                                playlistPickerChannel = firstCh
+                                activeChannelSheet = .playlistPicker(firstCh)
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "list.bullet.rectangle")
@@ -694,7 +705,7 @@ private struct ParentChannelsManagerView: View {
                         if store.channels.count > 1 {
                             Button {
                                 HapticFeedback.selectionChanged()
-                                showReorderSheet = true
+                                activeChannelSheet = .reorder
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "arrow.up.arrow.down")
@@ -789,7 +800,7 @@ private struct ParentChannelsManagerView: View {
                                 // Prominent Playlist Picker Pill
                                 Button {
                                     HapticFeedback.selectionChanged()
-                                    playlistPickerChannel = ch
+                                    activeChannelSheet = .playlistPicker(ch)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "list.bullet.rectangle")
@@ -812,7 +823,7 @@ private struct ParentChannelsManagerView: View {
                                 // Overflow Menu prevents accidental Lock/Delete taps
                                 Menu {
                                     Button {
-                                        playlistPickerChannel = ch
+                                        activeChannelSheet = .playlistPicker(ch)
                                     } label: {
                                         Label(store.language == .vi ? "Duyệt & Chọn Playlist" : "Browse Playlists", systemImage: "list.bullet.rectangle")
                                     }
@@ -949,11 +960,13 @@ private struct ParentChannelsManagerView: View {
                 showCuratedStrip = false
             }
         }
-        .sheet(isPresented: $showReorderSheet) {
-            ChannelReorderSheet(store: store)
-        }
-        .sheet(item: $playlistPickerChannel) { targetCh in
-            ChannelPlaylistPickerSheet(store: store, initialChannel: targetCh)
+        .sheet(item: $activeChannelSheet) { sheet in
+            switch sheet {
+            case .reorder:
+                ChannelReorderSheet(store: store)
+            case .playlistPicker(let targetCh):
+                ChannelPlaylistPickerSheet(store: store, initialChannel: targetCh)
+            }
         }
     }
 

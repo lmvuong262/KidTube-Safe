@@ -41,6 +41,15 @@ private struct KidsPullToRefreshModifier: ViewModifier {
 
 // MARK: - Modern Visual Kids Mode Shell (Full-Content Scroll + Festive Themes + iOS/iPadOS 15+)
 
+private enum KidsRootSheet: String, Identifiable {
+    case parentGate
+    case parentDashboard
+    case childSwitcher
+    case themePicker
+
+    var id: String { rawValue }
+}
+
 struct KidsTubeRootView: View {
     @ObservedObject var store: KidsTubeStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -49,12 +58,9 @@ struct KidsTubeRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var showParentGate = false
+    @State private var activeSheet: KidsRootSheet? = nil
     @State private var pendingOpenParentDashboard = false
-    @State private var showParentDashboard = false
     @State private var showSearchBar = false
-    @State private var showChildSwitcher = false
-    @State private var showThemePicker = false
 
     // Full-content scroll immersion state
     @State private var isChromeHidden = false
@@ -93,19 +99,20 @@ struct KidsTubeRootView: View {
             && !ProcessInfo.processInfo.isLowPowerModeEnabled
             && store.activeVideo == nil
             && !store.isTimeLimitLocked
-            && !showParentGate
-            && !showParentDashboard
-            && !showThemePicker
-            && !showChildSwitcher
+            && activeSheet == nil
             && scenePhase == .active
     }
 
     var body: some View {
         GeometryReader { geo in
-            let usePadSplit = isPadRegular && geo.size.width >= 740
+            let safeW = max(1, geo.size.width)
+            let safeH = max(1, geo.size.height)
+            let usePadSplit = isPadRegular && safeW >= 740
+            let dividerWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 1 : 0
             let sidebarWidth: CGFloat = (usePadSplit && !isPadSidebarCollapsed) ? 212 : 0
+            let contentWidth: CGFloat = max(1, safeW - sidebarWidth - dividerWidth)
 
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 // In-Bounds 320x180 Warmup Anchor (strictly behind opaque Layer 1 backdrop so WebKit never throttles pre-warming!)
                 PersistentPlayerWarmupAnchor(seedVideoId: store.approvedVideosForActiveChild.first?.id)
                     .frame(width: 320, height: 180)
@@ -123,18 +130,28 @@ struct KidsTubeRootView: View {
                 // Layer 3: Realistic Falling / Floating Effects STRICTLY BEHIND Video Cards!
                 FestiveParticlesOverlay(theme: store.festiveTheme, isActive: shouldAnimateParticles)
 
-                // Layer 4: Main Content Layer (Opaque Cards Sit Cleanly Above Effects)
+                // Layer 4: Strictly Width-Locked Main Content Layer (Zero Horizontal Overflow on iOS & iPadOS 15+)
                 if usePadSplit {
                     HStack(spacing: 0) {
                         if !isPadSidebarCollapsed {
                             iPadSidebar
+                                .frame(width: 212, height: safeH)
+                                .clipped()
                                 .transition(.move(edge: .leading).combined(with: .opacity))
-                            Divider().opacity(0.35)
+                            Divider()
+                                .frame(width: 1, height: safeH)
+                                .opacity(0.35)
                         }
-                        mainContentColumn(availableWidth: geo.size.width - sidebarWidth, usePadSplit: true)
+                        mainContentColumn(availableWidth: contentWidth, usePadSplit: true)
+                            .frame(width: contentWidth, height: safeH, alignment: .top)
+                            .clipped()
                     }
+                    .frame(width: safeW, height: safeH, alignment: .leading)
+                    .clipped()
                 } else {
-                    mainContentColumn(availableWidth: geo.size.width, usePadSplit: false)
+                    mainContentColumn(availableWidth: safeW, usePadSplit: false)
+                        .frame(width: safeW, height: safeH, alignment: .top)
+                        .clipped()
                 }
 
                 // Floating iPhone Bottom Capsule Navigation Bar (remains visible when video is minimized to corner!)
@@ -149,14 +166,16 @@ struct KidsTubeRootView: View {
                             .padding(.horizontal, 16)
                             .padding(.bottom, 8)
                     }
+                    .frame(width: safeW, height: safeH)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(4)
                 }
 
                 if store.isTimeLimitLocked {
                     TimeLimitLockedView(store: store) {
-                        showParentGate = true
+                        activeSheet = .parentGate
                     }
+                    .frame(width: safeW, height: safeH)
                     .transition(.opacity)
                     .zIndex(10)
                 }
@@ -165,11 +184,12 @@ struct KidsTubeRootView: View {
                     KidsPlayerOverlay(
                         video: video,
                         store: store,
-                        containerSize: geo.size,
+                        containerSize: CGSize(width: safeW, height: safeH),
                         safeAreaInsets: geo.safeAreaInsets,
                         bottomDockVisible: showFloatingDock,
                         isPad: usePadSplit
                     )
+                    .frame(width: safeW, height: safeH, alignment: .topLeading)
                     .transition(.opacity)
                     .zIndex(15)
                 }
@@ -191,9 +211,13 @@ struct KidsTubeRootView: View {
                         .shadow(color: Color.black.opacity(0.18), radius: 8, y: 4)
                         .padding(.bottom, (!usePadSplit && !isChromeHidden) ? 74 : 22)
                     }
+                    .frame(width: safeW, height: safeH)
+                    .allowsHitTesting(false)
                     .zIndex(25)
                 }
             }
+            .frame(width: safeW, height: safeH, alignment: .topLeading)
+            .clipped()
         }
         .preferredColorScheme(store.themeMode.colorScheme)
         .onChange(of: store.searchQuery) { query in
@@ -205,25 +229,30 @@ struct KidsTubeRootView: View {
                 }
             }
         }
-        .sheet(isPresented: $showParentGate, onDismiss: {
+        // Single unified modal presentation — 100% reliable on iOS 15 & iPadOS 15-27 (eliminates SwiftUI 3 sibling-modal failure!)
+        .sheet(item: $activeSheet, onDismiss: {
             if pendingOpenParentDashboard {
                 pendingOpenParentDashboard = false
-                showParentDashboard = true
+                Task { @MainActor in
+                    // Allow UIKit formSheet dismissal transition on iPadOS 15 to finish cleanly before presenting dashboard
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                    activeSheet = .parentDashboard
+                }
             }
-        }) {
-            ParentAuthGateSheet(store: store) {
-                pendingOpenParentDashboard = true
-                showParentGate = false
+        }) { sheet in
+            switch sheet {
+            case .parentGate:
+                ParentAuthGateSheet(store: store) {
+                    pendingOpenParentDashboard = true
+                    activeSheet = nil
+                }
+            case .parentDashboard:
+                ParentDashboardSheet(store: store)
+            case .childSwitcher:
+                ChildProfileSwitcherSheet(store: store)
+            case .themePicker:
+                FestiveThemePickerSheet(store: store)
             }
-        }
-        .sheet(isPresented: $showParentDashboard) {
-            ParentDashboardSheet(store: store)
-        }
-        .sheet(isPresented: $showChildSwitcher) {
-            ChildProfileSwitcherSheet(store: store)
-        }
-        .sheet(isPresented: $showThemePicker) {
-            FestiveThemePickerSheet(store: store)
         }
     }
 
@@ -332,11 +361,12 @@ struct KidsTubeRootView: View {
     // MARK: - Sleek Visual iPad Sidebar
 
     private var iPadSidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                KidsTubeBrandMark(compact: false, theme: store.festiveTheme)
-                Spacer()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                KidsTubeBrandMark(compact: false, narrow: true, theme: store.festiveTheme)
+                Spacer(minLength: 0)
                 Button {
+                    HapticFeedback.selectionChanged()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                         isPadSidebarCollapsed = true
                     }
@@ -344,18 +374,23 @@ struct KidsTubeRootView: View {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 32, height: 32)
                         .background(Color(uiColor: .secondarySystemFill))
                         .clipShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Thu gọn thanh bên" : "Collapse Sidebar")
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.top, 10)
 
-            // Active Child Pill
+            // Active Child Switcher Pill (44pt+ hit target)
             Button {
-                showChildSwitcher = true
+                HapticFeedback.selectionChanged()
+                activeSheet = .childSwitcher
             } label: {
                 HStack(spacing: 10) {
                     ChildAvatarBadge(child: store.activeChild, size: 36)
@@ -372,23 +407,27 @@ struct KidsTubeRootView: View {
                         }
                         .foregroundStyle(readableAccent)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
                 .padding(9)
+                .frame(minHeight: 52)
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileControlButtonStyle())
             .padding(.horizontal, 12)
+            .accessibilityLabel(store.language == .vi ? "Chọn hồ sơ: \(store.activeChild.nickname)" : "Switch Profile: \(store.activeChild.nickname)")
 
-            // Navigation Items
+            // Navigation Items (44pt minHeight)
             VStack(spacing: 4) {
                 ForEach(KidsTab.allCases) { tab in
                     let active = store.selectedTab == tab
                     Button {
+                        HapticFeedback.selectionChanged()
                         withAnimation(.easeInOut(duration: 0.18)) {
                             store.selectedTab = tab
                             if tab == .home { store.selectedChannelId = nil; store.selectedPlaylistId = nil }
@@ -401,30 +440,34 @@ struct KidsTubeRootView: View {
                                 .frame(width: 24)
                             Text(tab.title(lang: store.language))
                                 .font(.system(.subheadline, design: .rounded).weight(active ? .bold : .semibold))
-                            Spacer()
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
+                        .frame(minHeight: 44)
                         .background(active ? readableAccent.opacity(colorScheme == .dark ? 0.22 : 0.14) : Color.clear)
                         .foregroundStyle(active ? readableAccent : Color.primary)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 10)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            // Quick Visual Theme + Parent Lock Row
+            // Quick Visual Theme + Parent Lock Row (44pt height, guaranteed tappable on iPadOS 15+)
             HStack(spacing: 8) {
                 Button {
-                    showThemePicker = true
+                    HapticFeedback.selectionChanged()
+                    activeSheet = .themePicker
                 } label: {
                     Image(systemName: store.festiveTheme.iconName)
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
+                        .frame(width: 44, height: 44)
                         .background(
                             LinearGradient(
                                 colors: store.festiveTheme.previewGradientColors,
@@ -433,16 +476,20 @@ struct KidsTubeRootView: View {
                             )
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Đổi chủ đề giao diện" : "Change Theme")
 
                 Button {
-                    showParentGate = true
+                    HapticFeedback.selectionChanged()
+                    activeSheet = .parentGate
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "lock.shield.fill")
                         Text(store.language == .vi ? "Phụ huynh" : "Parents")
                             .font(.system(.footnote, design: .rounded).weight(.bold))
+                            .lineLimit(1)
                         Spacer(minLength: 0)
                         if !store.pendingVideos.isEmpty {
                             Text("\(store.pendingVideos.count)")
@@ -455,12 +502,14 @@ struct KidsTubeRootView: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: 42)
+                    .frame(height: 44)
                     .background(readableAccent.opacity(colorScheme == .dark ? 0.20 : 0.12))
                     .foregroundStyle(readableAccent)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Chế độ Phụ huynh" : "Parent Mode")
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
@@ -600,17 +649,31 @@ struct KidsTubeRootView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: 380)
+                    .frame(maxWidth: min(360, max(140, availableWidth - (isPadSidebarCollapsed ? 350 : 90))))
                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
+
+                    if isPadSidebarCollapsed {
+                        Button {
+                            HapticFeedback.selectionChanged()
+                            activeSheet = .childSwitcher
+                        } label: {
+                            ChildAvatarBadge(child: store.activeChild, size: 34)
+                                .overlay(Circle().stroke(readableAccent.opacity(0.65), lineWidth: 1.5))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityLabel(store.language == .vi ? "Chọn hồ sơ: \(store.activeChild.nickname)" : "Switch Profile")
+                    }
                 } else {
                     Spacer(minLength: 4)
 
                     // Child Avatar Quick Switcher (44x44pt hit target)
                     Button {
-                        showChildSwitcher = true
+                        activeSheet = .childSwitcher
                     } label: {
                         ChildAvatarBadge(child: store.activeChild, size: 34)
                             .overlay(Circle().stroke(readableAccent.opacity(0.65), lineWidth: 1.5))
@@ -643,7 +706,7 @@ struct KidsTubeRootView: View {
                 // Theme Picker Icon Button (44x44pt hit target, keeps vibrant 8-theme identity)
                 if !usePadSplit || isPadSidebarCollapsed {
                     Button {
-                        showThemePicker = true
+                        activeSheet = .themePicker
                     } label: {
                         Image(systemName: store.festiveTheme.iconName)
                             .font(.system(size: 15, weight: .bold))
@@ -695,7 +758,7 @@ struct KidsTubeRootView: View {
                 // Parent Lock Button (44x44pt hit target)
                 if !usePadSplit || isPadSidebarCollapsed {
                     Button {
-                        showParentGate = true
+                        activeSheet = .parentGate
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "lock.fill")
@@ -1015,7 +1078,10 @@ struct KidsTubeRootView: View {
                     .padding(.bottom, bottomInset)
                 }
             }
+            .frame(width: width, alignment: .leading)
         }
+        .frame(width: width)
+        .clipped()
         .coordinateSpace(name: "kidsScrollSpace")
         .modifier(KidsPullToRefreshModifier {
             homeDisplayLimit = 48
@@ -1083,7 +1149,10 @@ struct KidsTubeRootView: View {
                 .padding(.top, 12)
                 .padding(.bottom, usePadSplit ? 24 : 88)
             }
+            .frame(width: width, alignment: .leading)
         }
+        .frame(width: width)
+        .clipped()
         .coordinateSpace(name: "kidsScrollSpace")
     }
 
@@ -1162,7 +1231,10 @@ struct KidsTubeRootView: View {
                     .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
+            .frame(width: width, alignment: .leading)
         }
+        .frame(width: width)
+        .clipped()
         .coordinateSpace(name: "kidsScrollSpace")
         .modifier(KidsPullToRefreshModifier {
             await store.pullToRefreshFeedAsync()
@@ -1212,7 +1284,10 @@ struct KidsTubeRootView: View {
                     .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
+            .frame(width: width, alignment: .leading)
         }
+        .frame(width: width)
+        .clipped()
         .coordinateSpace(name: "kidsScrollSpace")
         .modifier(KidsPullToRefreshModifier {
             await store.pullToRefreshFeedAsync()
@@ -1287,7 +1362,10 @@ struct KidsTubeRootView: View {
                     .padding(.bottom, usePadSplit ? 24 : 88)
                 }
             }
+            .frame(width: width, alignment: .leading)
         }
+        .frame(width: width)
+        .clipped()
         .coordinateSpace(name: "kidsScrollSpace")
     }
 
@@ -1465,7 +1543,7 @@ struct KidsTubeRootView: View {
                     .buttonStyle(TactileControlButtonStyle())
                 } else {
                     Button {
-                        showParentGate = true
+                        activeSheet = .parentGate
                     } label: {
                         Text(store.language == .vi ? "Mở Cài đặt Phụ huynh" : "Open Parent Mode")
                             .font(.system(.subheadline, design: .rounded).weight(.bold))

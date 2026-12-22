@@ -641,6 +641,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
         let prefs = WKWebpagePreferences()
         prefs.allowsContentJavaScript = true
+        prefs.preferredContentMode = .mobile
         config.defaultWebpagePreferences = prefs
 
         let controller = WKUserContentController()
@@ -3712,7 +3713,23 @@ struct KidsPlayerOverlay: View {
 
             if showTopBar {
                 VStack(spacing: 0) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Button {
+                            minimizeToCorner()
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .background(Color.black.opacity(0.58))
+                                .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.9))
+                                .clipShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityLabel(store.language == .vi ? "Thu nhỏ trình phát" : "Minimize Player")
+
                         Button {
                             showUpNextDrawer = false
                             store.closePlayer()
