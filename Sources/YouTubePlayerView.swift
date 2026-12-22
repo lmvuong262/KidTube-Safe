@@ -352,8 +352,24 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         } else if matchesWarmedSeed && isEngineBooted {
             pendingPlayRequest = (videoId, safeStart)
             wv.evaluateJavaScript("if (typeof window.bapBoKickAutoplay === 'function') { window.bapBoKickAutoplay('\(videoId)', \(reqSeq)); }", completionHandler: nil)
+        } else if isPlayerReady {
+            // Fast-path 2: Warm In-Iframe Switch (reuses loaded YT base.js in RAM -> ~0.5-0.9s switch, with strict Target-ID lock & 1.4s clean-iframe auto-fallback!)
+            pendingPlayRequest = nil
+            warmedSeedVideoID = ""
+            currentVideoID = videoId
+            let ccFlag = captionsEnabled ? 1 : 0
+            let js = "if (typeof window.bapBoSwitchVideo === 'function') { window.bapBoSwitchVideo('\(videoId)', \(safeStart), \(reqSeq), \(ccFlag)); true; } else { false; }"
+            wv.evaluateJavaScript(js) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.activePlaySeq == reqSeq else { return }
+                    let ok = (result as? Bool) == true && error == nil
+                    if !ok {
+                        self.bootEngine(videoId: videoId, startSeconds: safeStart, autoplay: true)
+                    }
+                }
+            }
         } else if isEngineBooted {
-            // Fast-path 2: Persistent Shell + Direct Clean Iframe Swap (keeps YT API warm in memory, swaps a brand-new <iframe> in <10ms!)
+            // Fast-path 3: Persistent Shell + Direct Clean Iframe Swap
             pendingPlayRequest = nil
             warmedSeedVideoID = ""
             isPlayerReady = false
@@ -397,24 +413,32 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isStartingPlayback = false
         playbackError = false
 
-        isPlayerReady = false
         currentVideoID = ""
         warmedSeedVideoID = ""
 
         if let wv = webView {
-            if isEngineBooted {
-                // Remove ONLY the inner <iframe> cleanly (pure black #000, zero audio, zero ghosting) while keeping outer YT shell warm!
+            if isPlayerReady && isEngineBooted {
+                // Warm Park: stop & mute <video> immediately (zero audio bleed!) while keeping YT iframe warm for 0.5s next-video startup!
+                wv.evaluateJavaScript(
+                    "if (typeof window.bapBoParkWarm === 'function') { window.bapBoParkWarm(); } else if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
+                    completionHandler: nil
+                )
+            } else if isEngineBooted {
+                isPlayerReady = false
                 wv.evaluateJavaScript(
                     "if (typeof window.bapBoClearIframe === 'function') { window.bapBoClearIframe(); } else if (typeof window.bapBoStop === 'function') { window.bapBoStop(); }",
                     completionHandler: nil
                 )
             } else {
+                isPlayerReady = false
                 wv.stopLoading()
                 wv.loadHTMLString("<!DOCTYPE html><html><body style='margin:0;background:#000'></body></html>", baseURL: Self.containerURL)
             }
             if let host = warmupHost, activeViewport == nil {
                 ensureWebViewAttached(to: host)
             }
+        } else {
+            isPlayerReady = false
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -766,6 +790,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             var pendingStartSeconds = \(safeStart);
             var playRequestSeq = \(activePlaySeq);
             var switchGuardUntil = 0;
+            var switchStartedAtMs = 0;
+            var isWarmSwitchPending = false;
+            var warmSwitchFallbackUsed = false;
+            var lastSwitchCcFlag = \(ccFlag);
             var switchAttempts = 0;
             var appliedPrefsVideoId = '';
             var lastReportedSec = -1;
@@ -785,7 +813,20 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
             }
 
+            function sendDirectVideoCmd(cmd, value) {
+              try {
+                var f = document.getElementById('player');
+                if (f && f.contentWindow) {
+                  f.contentWindow.postMessage(JSON.stringify({
+                    __bapBoDirectCmd: cmd,
+                    value: value
+                  }), '*');
+                }
+              } catch (e) {}
+            }
+
             function kickIframeVideoElement() {
+              sendDirectVideoCmd('play', null);
               try {
                 var f = document.getElementById('player');
                 if (f && f.contentWindow) {
@@ -826,9 +867,84 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               if (!targetVideoId) return true;
               var curId = getLoadedVideoId();
               if (curId && curId !== targetVideoId) return false;
+              if (isWarmSwitchPending && curId !== targetVideoId) return false;
               if (!curId && Date.now() < switchGuardUntil) return false;
               return true;
             }
+
+            function markVideoPlayingNow(durationHint, mutedHint) {
+              if (hasStartedPlaying || !shouldAutoplayOnReady || userInitiatedPause) return;
+              hasStartedPlaying = true;
+              isWarmSwitchPending = false;
+              switchAttempts = 0;
+              clearRetryTimers();
+              startProgressPolling();
+
+              var dNow = Number(durationHint || 0);
+              if (dNow <= 0 && player && typeof player.getDuration === 'function') {
+                try { dNow = Number(player.getDuration() || 0); } catch (err) {}
+              }
+              var mutedFlag = !!mutedHint;
+              if (!mutedFlag && player && typeof player.isMuted === 'function') {
+                try { mutedFlag = !!player.isMuted(); } catch (err) {}
+              }
+
+              // Dismiss loading cover IMMEDIATELY on frame 0 (zero 190ms mute-fallback holdback!)
+              postMsg({ type: 'playing', muted: mutedFlag, duration: dNow, videoId: targetVideoId });
+
+              if (usedMutedFallback || mutedFlag) {
+                usedMutedFallback = false;
+                setTimeout(function() {
+                  if (!shouldAutoplayOnReady || userInitiatedPause) return;
+                  try {
+                    sendDirectVideoCmd('unmute', null);
+                    if (player && typeof player.unMute === 'function') player.unMute();
+                    if (player && typeof player.setVolume === 'function') player.setVolume(100);
+                  } catch (err) {}
+                  setTimeout(function() {
+                    var stillMuted = false;
+                    try { stillMuted = !!(player && player.isMuted()); } catch (err) {}
+                    if (!stillMuted) {
+                      postMsg({ type: 'unmuted', videoId: targetVideoId });
+                    }
+                  }, 80);
+                }, 60);
+              }
+
+              if (appliedPrefsVideoId !== targetVideoId) {
+                appliedPrefsVideoId = targetVideoId;
+                applySavedPreferencesToPlayer(false);
+                setTimeout(reportQualityAndCaptionsMeta, 320);
+                setTimeout(reportQualityAndCaptionsMeta, 1300);
+              }
+            }
+
+            // Direct HTML5 <video> telemetry bridge from inside /embed/ iframe (instant first-frame & 250ms smooth scrubber!)
+            window.addEventListener('message', function(ev) {
+              try {
+                var data = (typeof ev.data === 'string') ? JSON.parse(ev.data) : ev.data;
+                if (!data || !data.__bapBoVideoEvt) return;
+                if (!targetVideoId || !isTargetVideoActive()) return;
+
+                if (data.__bapBoVideoEvt === 'firstFrame') {
+                  if (shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) {
+                    markVideoPlayingNow(data.duration, data.muted);
+                  }
+                } else if (data.__bapBoVideoEvt === 'timeupdate') {
+                  if (isWarmSwitchPending || !hasStartedPlaying) return;
+                  var t = Number(data.current || 0);
+                  var d = Number(data.duration || 0);
+                  if (t >= 0) {
+                    var st = data.paused ? 2 : 1;
+                    if (st === 2 && shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) return;
+                    lastTickTimeVal = t;
+                    lastReportedSec = Math.floor(t);
+                    lastReportedState = st;
+                    postMsg({ type: 'tick', current: t, duration: d, state: st, videoId: targetVideoId });
+                  }
+                }
+              } catch (e) {}
+            });
 
             function startProgressPolling() {
               stopProgressPolling();
@@ -850,6 +966,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                         try {
                           if (typeof player.seekTo === 'function') player.seekTo(Math.max(0, t + 0.05), true);
                           if (typeof player.playVideo === 'function') player.playVideo();
+                          sendDirectVideoCmd('play', null);
                         } catch (err) {}
                       }
                     } else if (st === 1) {
@@ -876,13 +993,38 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             function attemptPlay(allowMutedFallback) {
               if (!player || hasStartedPlaying || userInitiatedPause) return;
 
-              // CRITICAL GUARD: Never call playVideo() on a mismatched video — request immediate clean iframe reboot!
+              // CRITICAL GUARD: Never call playVideo() on a mismatched video!
               var loadedId = getLoadedVideoId();
               if (targetVideoId && loadedId && loadedId !== targetVideoId) {
+                if (isWarmSwitchPending) {
+                  var elapsedSw = Date.now() - switchStartedAtMs;
+                  if (elapsedSw >= 1400 && !warmSwitchFallbackUsed) {
+                    // Warm switch stuck >1.4s -> escalate cleanly to brand-new iframe!
+                    warmSwitchFallbackUsed = true;
+                    isWarmSwitchPending = false;
+                    window.bapBoMountIframe(targetVideoId, pendingStartSeconds, playRequestSeq, lastSwitchCcFlag);
+                  }
+                  return;
+                }
                 clearRetryTimers();
                 postMsg({ type: 'switchMismatch', videoId: targetVideoId });
                 return;
               }
+
+              if (isWarmSwitchPending) {
+                if (loadedId === targetVideoId) {
+                  isWarmSwitchPending = false;
+                } else {
+                  var elapsedWait = Date.now() - switchStartedAtMs;
+                  if (elapsedWait >= 1400 && !warmSwitchFallbackUsed) {
+                    warmSwitchFallbackUsed = true;
+                    isWarmSwitchPending = false;
+                    window.bapBoMountIframe(targetVideoId, pendingStartSeconds, playRequestSeq, lastSwitchCcFlag);
+                  }
+                  return;
+                }
+              }
+
               if (!isTargetVideoActive()) {
                 return;
               }
@@ -895,17 +1037,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               } catch (e) {}
 
               if (state === 1) {
-                hasStartedPlaying = true;
-                clearRetryTimers();
-                var mutedNow = false;
-                try { mutedNow = !!player.isMuted(); } catch (e) {}
-                var dNow = 0;
-                try { dNow = Number(player.getDuration() || 0); } catch (e) {}
-                postMsg({ type: 'playing', muted: mutedNow, duration: dNow, videoId: targetVideoId });
+                markVideoPlayingNow(0, false);
                 return;
               }
               if (state === 3) {
-                // Buffering (e.g. seeking to resume position 10:29) — keep watchdog alive!
                 postMsg({ type: 'buffering', videoId: targetVideoId });
                 return;
               }
@@ -913,9 +1048,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               try {
                 if (allowMutedFallback) {
                   usedMutedFallback = true;
+                  sendDirectVideoCmd('mute', null);
                   if (typeof player.mute === 'function') player.mute();
                   if (typeof player.playVideo === 'function') player.playVideo();
                 } else {
+                  sendDirectVideoCmd('unmute', null);
                   if (typeof player.unMute === 'function') player.unMute();
                   if (typeof player.setVolume === 'function') player.setVolume(100);
                   if (typeof player.playVideo === 'function') player.playVideo();
@@ -944,8 +1081,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     clearRetryTimers();
                     return;
                   }
-                  attemptPlay(elapsed >= 1900);
-                }, 350);
+                  attemptPlay(elapsed >= 1700);
+                }, 220);
               };
 
               if (d0 === 0) {
@@ -971,6 +1108,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               if (typeof seq === 'number') playRequestSeq = seq;
               shouldAutoplayOnReady = true;
               userInitiatedPause = false;
+              isWarmSwitchPending = false;
+              warmSwitchFallbackUsed = false;
               switchGuardUntil = 0;
               switchAttempts = 0;
               appliedPrefsVideoId = '';
@@ -984,10 +1123,75 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               scheduleFastAutoplayWatchdog(0);
             };
 
+            // Warm In-Iframe Episode Switch: reuses loaded YouTube base.js in RAM (~0.5-0.9s) with strict Target-ID lock & 1.4s clean-iframe fallback!
+            window.bapBoSwitchVideo = function(vid, startSec, seq, ccFlagVal) {
+              clearRetryTimers();
+              stopProgressPolling();
+              if (!player || typeof player.loadVideoById !== 'function') {
+                return window.bapBoMountIframe(vid, startSec, seq, ccFlagVal);
+              }
+
+              // Silence previous video immediately in <5ms
+              sendDirectVideoCmd('pause', null);
+              try { if (typeof player.pauseVideo === 'function') player.pauseVideo(); } catch (e) {}
+
+              targetVideoId = vid;
+              pendingStartSeconds = Math.max(0, Number(startSec || 0));
+              if (typeof seq === 'number') playRequestSeq = seq;
+              lastSwitchCcFlag = (ccFlagVal ? 1 : 0);
+              shouldAutoplayOnReady = true;
+              userInitiatedPause = false;
+              hasStartedPlaying = false;
+              usedMutedFallback = false;
+              isWarmSwitchPending = true;
+              warmSwitchFallbackUsed = false;
+              switchStartedAtMs = Date.now();
+              switchGuardUntil = switchStartedAtMs + 400;
+              switchAttempts = 0;
+              appliedPrefsVideoId = '';
+              bufferingStreak = 0;
+              stallRecoveryUsed = false;
+              lastReportedSec = -1;
+              lastReportedState = -99;
+              lastTickTimeVal = -1;
+
+              try {
+                if (typeof player.unMute === 'function') player.unMute();
+                if (typeof player.setVolume === 'function') player.setVolume(100);
+                player.loadVideoById({ videoId: vid, startSeconds: pendingStartSeconds });
+              } catch (e) {
+                return window.bapBoMountIframe(vid, startSec, seq, ccFlagVal);
+              }
+
+              startProgressPolling();
+              scheduleFastAutoplayWatchdog(180);
+              return true;
+            };
+
+            // Warm Park on Close: silences & stops <video> immediately while keeping YouTube iframe warm in RAM for instant next open!
+            window.bapBoParkWarm = function() {
+              shouldAutoplayOnReady = false;
+              hasStartedPlaying = false;
+              userInitiatedPause = false;
+              isWarmSwitchPending = false;
+              targetVideoId = '';
+              appliedPrefsVideoId = '';
+              clearRetryTimers();
+              stopProgressPolling();
+              sendDirectVideoCmd('pause', null);
+              sendDirectVideoCmd('mute', null);
+              if (!player) return;
+              try {
+                if (typeof player.mute === 'function') player.mute();
+                if (typeof player.stopVideo === 'function') player.stopVideo();
+              } catch (e) {}
+            };
+
             window.bapBoClearIframe = function() {
               shouldAutoplayOnReady = false;
               hasStartedPlaying = false;
               userInitiatedPause = false;
+              isWarmSwitchPending = false;
               targetVideoId = '';
               appliedPrefsVideoId = '';
               clearRetryTimers();
@@ -1015,10 +1219,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               targetVideoId = vid;
               pendingStartSeconds = Math.max(0, Number(startSec || 0));
               if (typeof seq === 'number') playRequestSeq = seq;
+              lastSwitchCcFlag = (ccFlagVal ? 1 : 0);
               shouldAutoplayOnReady = true;
               userInitiatedPause = false;
               hasStartedPlaying = false;
               usedMutedFallback = false;
+              isWarmSwitchPending = false;
+              warmSwitchFallbackUsed = true;
               switchGuardUntil = 0;
               switchAttempts = 0;
               appliedPrefsVideoId = '';
@@ -1054,15 +1261,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             window.bapBoForcePlay = function() {
               userInitiatedPause = false;
               shouldAutoplayOnReady = true;
-              if (!player) {
-                kickIframeVideoElement();
-                return;
-              }
+              sendDirectVideoCmd('unmute', null);
+              sendDirectVideoCmd('play', null);
+              if (!player) return;
               try {
                 if (typeof player.unMute === 'function') player.unMute();
                 if (typeof player.setVolume === 'function') player.setVolume(100);
                 if (typeof player.playVideo === 'function') player.playVideo();
-                kickIframeVideoElement();
                 startProgressPolling();
               } catch (e) {}
             };
@@ -1071,6 +1276,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               userInitiatedPause = true;
               shouldAutoplayOnReady = false;
               clearRetryTimers();
+              sendDirectVideoCmd('pause', null);
               if (!player) return;
               try {
                 if (typeof player.pauseVideo === 'function') player.pauseVideo();
@@ -1081,10 +1287,12 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               shouldAutoplayOnReady = false;
               hasStartedPlaying = false;
               userInitiatedPause = false;
+              isWarmSwitchPending = false;
               targetVideoId = '';
               appliedPrefsVideoId = '';
               clearRetryTimers();
               stopProgressPolling();
+              sendDirectVideoCmd('pause', null);
               if (!player) return;
               try {
                 if (typeof player.stopVideo === 'function') player.stopVideo();
@@ -1092,13 +1300,16 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             };
 
             window.bapBoSeekTo = function(sec) {
+              var safeTarget = Math.max(0, Number(sec || 0));
+              sendDirectVideoCmd('seek', safeTarget);
               if (!player) return;
               try {
-                if (typeof player.seekTo === 'function') player.seekTo(Math.max(0, sec), true);
+                if (typeof player.seekTo === 'function') player.seekTo(safeTarget, true);
               } catch (e) {}
             };
 
             window.bapBoMute = function() {
+              sendDirectVideoCmd('mute', null);
               if (!player) return;
               try {
                 if (typeof player.mute === 'function') player.mute();
@@ -1106,6 +1317,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             };
 
             window.bapBoUnmute = function() {
+              sendDirectVideoCmd('unmute', null);
               if (!player) return;
               try {
                 usedMutedFallback = false;
@@ -1188,8 +1400,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             function applySavedPreferencesToPlayer(nudgeBuffer) {
               if (!player) return;
               try {
-                if (typeof player.setPlaybackRate === 'function' && preferredSpeed > 0) {
-                  player.setPlaybackRate(preferredSpeed);
+                if (preferredSpeed > 0) {
+                  sendDirectVideoCmd('rate', preferredSpeed);
+                  if (typeof player.setPlaybackRate === 'function') {
+                    player.setPlaybackRate(preferredSpeed);
+                  }
                 }
               } catch (e) {}
 
@@ -1286,6 +1501,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
             window.bapBoSetSpeed = function(rate) {
               preferredSpeed = Number(rate || 1.0);
+              sendDirectVideoCmd('rate', preferredSpeed);
               if (player && typeof player.setPlaybackRate === 'function') {
                 try { player.setPlaybackRate(preferredSpeed); } catch (e) {}
               }
@@ -1322,41 +1538,18 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     if (!isTargetVideoActive()) {
                       var wrongId = getLoadedVideoId();
                       if (e.data === 1 && targetVideoId && wrongId && wrongId !== targetVideoId) {
+                        if (isWarmSwitchPending) {
+                          sendDirectVideoCmd('pause', null);
+                          try { if (typeof player.pauseVideo === 'function') player.pauseVideo(); } catch (err) {}
+                          return;
+                        }
                         clearRetryTimers();
                         postMsg({ type: 'switchMismatch', videoId: targetVideoId });
                       }
                       return;
                     }
                     if (e.data === 1) {
-                      hasStartedPlaying = true;
-                      switchAttempts = 0;
-                      clearRetryTimers();
-                      startProgressPolling();
-                      if (appliedPrefsVideoId !== targetVideoId) {
-                        appliedPrefsVideoId = targetVideoId;
-                        applySavedPreferencesToPlayer(false);
-                        setTimeout(reportQualityAndCaptionsMeta, 350);
-                        setTimeout(reportQualityAndCaptionsMeta, 1400);
-                      }
-                      var dNow = 0;
-                      try { dNow = Number(player.getDuration() || 0); } catch (err) {}
-                      if (usedMutedFallback) {
-                        setTimeout(function() {
-                          try {
-                            if (typeof player.unMute === 'function') player.unMute();
-                            if (typeof player.setVolume === 'function') player.setVolume(100);
-                          } catch (err) {}
-                          setTimeout(function() {
-                            var stillMuted = false;
-                            try { stillMuted = !!player.isMuted(); } catch (err) {}
-                            postMsg({ type: 'playing', muted: stillMuted, duration: dNow, videoId: targetVideoId });
-                          }, 100);
-                        }, 90);
-                      } else {
-                        var mutedFlag = false;
-                        try { mutedFlag = !!player.isMuted(); } catch (err) {}
-                        postMsg({ type: 'playing', muted: mutedFlag, duration: dNow, videoId: targetVideoId });
-                      }
+                      markVideoPlayingNow(0, false);
                     } else if (e.data === 2) {
                       // CRITICAL: If YouTube pauses right after seeking to a resume timestamp during initial autoplay, kick playVideo instead of showing Paused HUD!
                       if (shouldAutoplayOnReady && !hasStartedPlaying && !userInitiatedPause) {
@@ -1816,6 +2009,18 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               videoHooked = video;
               var wantsAutoplay = (String(window.location.search || '').indexOf('autoplay=1') !== -1);
               var initialAutoplayDone = false;
+              var lastEmitTimeMs = 0;
+              var emitParentEvt = function(evtType) {
+                try {
+                  window.parent.postMessage(JSON.stringify({
+                    __bapBoVideoEvt: evtType,
+                    current: Number(video.currentTime || 0),
+                    duration: Number(isFinite(video.duration) ? video.duration : 0),
+                    muted: !!video.muted,
+                    paused: !!video.paused
+                  }), '*');
+                } catch (e) {}
+              };
               var pulseClean = function() {
                 cleanEmbedDOM();
                 setTimeout(cleanEmbedDOM, 120);
@@ -1829,7 +2034,20 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   }
                 } catch (e) {}
               };
-              video.addEventListener('playing', function() { initialAutoplayDone = true; }, true);
+              video.addEventListener('playing', function() {
+                initialAutoplayDone = true;
+                emitParentEvt('firstFrame');
+              }, true);
+              video.addEventListener('timeupdate', function() {
+                var nowMs = Date.now();
+                if (!video.paused && !video.ended && video.readyState >= 2) {
+                  if (nowMs - lastEmitTimeMs >= 220) {
+                    lastEmitTimeMs = nowMs;
+                    emitParentEvt('firstFrame');
+                    emitParentEvt('timeupdate');
+                  }
+                }
+              }, true);
               video.addEventListener('loadeddata', function() { pulseClean(); kickInitialAutoplay(); }, true);
               video.addEventListener('canplay', kickInitialAutoplay, true);
               video.addEventListener('pause', pulseClean, true);
@@ -1858,6 +2076,33 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         window.addEventListener('message', function(ev) {
           try {
             var data = (typeof ev.data === 'string') ? JSON.parse(ev.data) : ev.data;
+            if (data && data.__bapBoDirectCmd) {
+              var dv = document.querySelector('video');
+              if (dv) {
+                var cmd = data.__bapBoDirectCmd;
+                if (cmd === 'play') {
+                  if (dv.paused && !dv.ended) {
+                    var dp = dv.play();
+                    if (dp && typeof dp.catch === 'function') dp.catch(function() {});
+                  }
+                } else if (cmd === 'pause') {
+                  if (!dv.paused) dv.pause();
+                } else if (cmd === 'seek') {
+                  var sec = Number(data.value || 0);
+                  if (isFinite(sec) && sec >= 0 && dv.readyState >= 1) {
+                    try { dv.currentTime = sec; } catch (err) {}
+                  }
+                } else if (cmd === 'mute') {
+                  dv.muted = true;
+                } else if (cmd === 'unmute') {
+                  dv.muted = false;
+                  dv.volume = 1.0;
+                } else if (cmd === 'rate') {
+                  var rt = Number(data.value || 1.0);
+                  if (isFinite(rt) && rt > 0) dv.playbackRate = rt;
+                }
+              }
+            }
             if (data && data.__bapBoKickVideo) {
               var v = document.querySelector('video');
               if (v && v.paused && !v.ended) {
@@ -1963,7 +2208,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 if durationVal > 0 { self.timeline.duration = durationVal }
                 self.loadingSafetyTask?.cancel()
                 if self.isStartingPlayback {
-                    withAnimation(.easeOut(duration: 0.14)) {
+                    withAnimation(.easeOut(duration: 0.08)) {
                         self.isStartingPlayback = false
                     }
                 }
@@ -1984,7 +2229,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                 let timeAdvanced = (self.lastAdvancedTime >= 0 && currentVal > self.lastAdvancedTime + 0.08)
                 if currentVal >= 0 {
                     self.lastAdvancedTime = currentVal
-                    if abs(self.timeline.currentTime - currentVal) >= 0.25 {
+                    if abs(self.timeline.currentTime - currentVal) >= 0.15 {
                         self.timeline.currentTime = currentVal
                     }
                 }
@@ -1993,7 +2238,7 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
                     self.clearBufferingImmediately()
                     if self.isStartingPlayback {
                         self.loadingSafetyTask?.cancel()
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(.easeOut(duration: 0.08)) {
                             self.isStartingPlayback = false
                         }
                     }
@@ -2341,6 +2586,10 @@ struct KidsPlayerOverlay: View {
     @State private var isScrubbing = false
     @State private var skipFeedbackText: String? = nil
     @State private var skipFeedbackIsRight = true
+    @State private var skipAccumulatedSeconds: Int = 0
+    @State private var lastTapTimestamp: TimeInterval = 0
+    @State private var lastTapZone: Int = -1
+    @State private var hudVisibleBeforeTap: Bool = false
     @State private var controlsAutoHideTask: Task<Void, Never>? = nil
     @State private var skipFeedbackTask: Task<Void, Never>? = nil
 
@@ -2445,35 +2694,24 @@ struct KidsPlayerOverlay: View {
                     // Compact YouTube-Style Mini-Player Overlay (Tap/Swipe-Up = Expand, Play/Pause, Close ✕, Swipe Down/Right = Close)
                     miniPlayerOverlay
                 } else {
-                    // Expanded Gesture Layer (Symmetric Double-Tap -10s / Play / +10s + Single-Tap HUD + Portrait Swipe-Down Minimize + Landscape Drawer)
+                    // Zero-Delay Gesture Layer (0ms Instant Single-Tap HUD + Instant Double-Tap & Cumulative Multi-Tap Seek -10s / Play / +10s)
                     HStack(spacing: 0) {
                         Color.clear
                             .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                triggerSkip(seconds: -10, isRight: false)
-                            }
-                            .onTapGesture(count: 1) {
-                                toggleControlsHUD()
+                            .onTapGesture {
+                                handleViewportTap(zone: 0)
                             }
 
                         Color.clear
                             .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                HapticFeedback.impactLight()
-                                engine.togglePlayPause()
-                                revealControlsHUD()
-                            }
-                            .onTapGesture(count: 1) {
-                                toggleControlsHUD()
+                            .onTapGesture {
+                                handleViewportTap(zone: 1)
                             }
 
                         Color.clear
                             .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                triggerSkip(seconds: 10, isRight: true)
-                            }
-                            .onTapGesture(count: 1) {
-                                toggleControlsHUD()
+                            .onTapGesture {
+                                handleViewportTap(zone: 2)
                             }
                     }
 
@@ -4084,7 +4322,7 @@ struct KidsPlayerOverlay: View {
     }
 
     private func revealControlsHUD() {
-        withAnimation(.easeOut(duration: 0.18)) {
+        withAnimation(.easeOut(duration: 0.12)) {
             showControls = true
         }
         scheduleAutoHideControls()
@@ -4092,7 +4330,7 @@ struct KidsPlayerOverlay: View {
 
     private func hideControlsHUD() {
         controlsAutoHideTask?.cancel()
-        withAnimation(.easeOut(duration: 0.20)) {
+        withAnimation(.easeOut(duration: 0.14)) {
             showControls = false
         }
     }
@@ -4112,20 +4350,62 @@ struct KidsPlayerOverlay: View {
         }
     }
 
+    private func handleViewportTap(zone: Int) {
+        let now = Date().timeIntervalSinceReferenceDate
+        let dt = now - lastTapTimestamp
+
+        // Consecutive rapid multi-tap during active seek pill (+20s, +30s like native YouTube!)
+        if skipFeedbackText != nil && zone != 1 && ((zone == 2 && skipFeedbackIsRight) || (zone == 0 && !skipFeedbackIsRight)) && dt < 0.72 {
+            lastTapTimestamp = now
+            lastTapZone = zone
+            triggerSkip(seconds: zone == 2 ? 10 : -10, isRight: zone == 2)
+            return
+        }
+
+        // Fast double-tap (<280ms in same zone): trigger action immediately and restore pre-tap HUD state
+        if dt < 0.28 && lastTapZone == zone {
+            lastTapTimestamp = 0
+            lastTapZone = -1
+            if zone == 1 {
+                HapticFeedback.impactLight()
+                engine.togglePlayPause()
+                revealControlsHUD()
+            } else {
+                if !hudVisibleBeforeTap && showControls {
+                    hideControlsHUD()
+                }
+                triggerSkip(seconds: zone == 2 ? 10 : -10, isRight: zone == 2)
+            }
+            return
+        }
+
+        // Single tap: ZERO 300ms delay — toggle controls HUD instantaneously!
+        hudVisibleBeforeTap = showControls
+        lastTapTimestamp = now
+        lastTapZone = zone
+        toggleControlsHUD()
+    }
+
     private func triggerSkip(seconds: Double, isRight: Bool) {
         HapticFeedback.selectionChanged()
         engine.skip(by: seconds)
+        if skipFeedbackText != nil && skipFeedbackIsRight == isRight {
+            skipAccumulatedSeconds += Int(abs(seconds))
+        } else {
+            skipAccumulatedSeconds = Int(abs(seconds))
+        }
         skipFeedbackIsRight = isRight
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
-            skipFeedbackText = isRight ? "+10s" : "-10s"
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.82)) {
+            skipFeedbackText = isRight ? "+\(skipAccumulatedSeconds)s" : "-\(skipAccumulatedSeconds)s"
         }
         skipFeedbackTask?.cancel()
         skipFeedbackTask = Task {
-            try? await Task.sleep(nanoseconds: 750_000_000)
+            try? await Task.sleep(nanoseconds: 720_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(.easeOut(duration: 0.15)) {
                     skipFeedbackText = nil
+                    skipAccumulatedSeconds = 0
                 }
             }
         }

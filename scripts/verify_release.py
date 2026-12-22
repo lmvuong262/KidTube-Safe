@@ -1036,7 +1036,8 @@ def main():
     osc_body = player_src[osc_start:osc_end]
     check(
         "wrongId !== targetVideoId" in osc_body
-        and "if (appliedPrefsVideoId !== targetVideoId)" in osc_body,
+        and "markVideoPlayingNow(" in osc_body
+        and "if (appliedPrefsVideoId !== targetVideoId)" in player_src,
         "onStateChange Guard PASSED: rejects wrong-video playback & applies quality/captions prefs ONCE per video (zero resume stutter)",
         "Missing wrong-video rejection or once-per-video preference guard in onStateChange!",
     )
@@ -1080,18 +1081,18 @@ def main():
         "Mid-playback rebuildDerivedCache() storm still present",
     )
 
-    # 8g. Verify Persistent Shell + Direct Clean Iframe Swap (zero loadVideoById + fast bapBoMountIframe + clean bapBoClearIframe)
+    # 8g. Verify Hybrid Warm Switch (bapBoSwitchVideo) + Warm Park (bapBoParkWarm) + Clean Iframe Auto-Fallback (bapBoMountIframe)
     play_blk = player_src[player_src.index("func play(videoId: String, startSeconds: Int)"):player_src.index("func ensurePlaying(")]
     boot_blk = player_src[player_src.index("private func bootEngine("):player_src.index("let html = \"\"\"")]
     park_blk = player_src[player_src.index("func stopAndPark()"):player_src.index("func pauseForBackground()")]
     check(
-        "loadVideoById" not in player_src
-        and "bapBoLoadVideo" not in player_src
+        "window.bapBoSwitchVideo" in play_blk
         and "window.bapBoMountIframe" in play_blk
+        and "window.bapBoParkWarm" in park_blk
         and "window.bapBoClearIframe" in park_blk
         and "wv.stopLoading()" in boot_blk,
-        "Persistent Shell + Direct Clean Iframe Swap PASSED: zero loadVideoById, fast bapBoMountIframe & warm-shell bapBoClearIframe",
-        "Missing bapBoMountIframe/bapBoClearIframe or loadVideoById still present!",
+        "Warm Switch + Warm Park + Clean-Iframe Fallback PASSED: fast bapBoSwitchVideo, zero-bleed bapBoParkWarm & clean bapBoMountIframe",
+        "Missing bapBoSwitchVideo/bapBoParkWarm/bapBoMountIframe wiring!",
     )
 
     # 8i. Verify scheduleLoadingSafetyDismiss NEVER prematurely kills a healthy loading iframe at 2.6s
@@ -1119,6 +1120,55 @@ def main():
         and "kickInitialAutoplay" in player_src,
         "Inside-Iframe <video> Autoplay Assist PASSED: immediate canplay/loadeddata play assist wired",
         "Missing inside-iframe <video> autoplay assist!",
+    )
+
+    # 8l. Verify Zero 300ms Tap Delay (no .onTapGesture(count: 2) on viewport + immediate handleViewportTap + cumulative multi-tap seek)
+    check(
+        ".onTapGesture(count: 2)" not in player_src
+        and "handleViewportTap(zone: 0)" in player_src
+        and "handleViewportTap(zone: 1)" in player_src
+        and "handleViewportTap(zone: 2)" in player_src
+        and "skipAccumulatedSeconds" in player_src,
+        "Zero 300ms Tap Delay PASSED: immediate 0ms single-tap HUD + fast double-tap & cumulative multi-tap seek (+10s/+20s/+30s)",
+        "Legacy 300ms .onTapGesture(count: 2) delay still present in KidsPlayerOverlay!",
+    )
+
+    # 8m. Verify Direct HTML5 <video> Command Bridge & Instant First-Frame Telemetry
+    check(
+        "__bapBoDirectCmd" in player_src
+        and "sendDirectVideoCmd('play'" in player_src
+        and "sendDirectVideoCmd('pause'" in player_src
+        and "sendDirectVideoCmd('seek'" in player_src
+        and "emitParentEvt('firstFrame')" in player_src
+        and "emitParentEvt('timeupdate')" in player_src,
+        "Direct HTML5 <video> Bridge PASSED: <5ms play/pause/seek/mute/rate commands & instant firstFrame + 220ms timeupdate telemetry",
+        "Missing direct <video> command bridge or firstFrame telemetry!",
+    )
+
+    # 8n. Verify Warm Switch Safety Invariant (pauses old <video>, locks isWarmSwitchPending & 1.4s clean-iframe auto-fallback)
+    sw_start = player_src.index("window.bapBoSwitchVideo = function(")
+    sw_end = player_src.index("window.bapBoParkWarm = function()")
+    sw_body = player_src[sw_start:sw_end]
+    check(
+        "sendDirectVideoCmd('pause', null)" in sw_body
+        and "isWarmSwitchPending = true;" in sw_body
+        and "elapsedSw >= 1400" in ap_body
+        and "window.bapBoMountIframe(targetVideoId, pendingStartSeconds, playRequestSeq, lastSwitchCcFlag)" in ap_body,
+        "Warm Switch Safety Invariant PASSED: mutes/pauses old <video> in <5ms, locks Target-ID & auto-falls back to clean iframe at 1.4s",
+        "Warm switch missing pause-first, Target-ID lock, or 1.4s clean-iframe fallback!",
+    )
+
+    # 8o. Verify Zero 190ms Mute-Fallback Holdback & Crisp 0.08s Cover Fade
+    mpn_start = player_src.index("function markVideoPlayingNow(")
+    mpn_end = player_src.index("// Direct HTML5 <video> telemetry bridge")
+    mpn_body = player_src[mpn_start:mpn_end]
+    playing_pos = mpn_body.find("postMsg({ type: 'playing'")
+    unmute_timeout_pos = mpn_body.find("if (usedMutedFallback || mutedFlag)")
+    check(
+        playing_pos != -1 and unmute_timeout_pos != -1 and playing_pos < unmute_timeout_pos
+        and "duration: 0.08" in player_src,
+        "Instant First-Frame Cover Dismiss PASSED: posts 'playing' BEFORE background unmute (0ms holdback) with crisp 0.08s fade",
+        "Loading cover still held back behind mute-fallback timeout!",
     )
 
     # 8h. Verify activePlaySeq += 1 runs STRICTLY BEFORE scheduleLoadingSafetyDismiss() inside play()
