@@ -65,8 +65,7 @@ struct ParentAuthGateSheet: View {
 
                     // Visual PIN Dots (4–6 digits)
                     HStack(spacing: 12) {
-                        let visibleSlots = max(4, min(6, activeDigits.count + (activeDigits.count < 6 ? 0 : 0)))
-                        let totalDots = isCreatingPIN ? 6 : max(4, min(6, max(4, activeDigits.count)))
+                        let totalDots = isCreatingPIN ? 6 : max(4, min(6, activeDigits.count))
                         ForEach(0..<totalDots, id: \.self) { idx in
                             let filled = idx < activeDigits.count
                             Circle()
@@ -79,7 +78,6 @@ struct ParentAuthGateSheet: View {
                                 .scaleEffect(filled ? 1.12 : 1.0)
                                 .animation(.spring(response: 0.18, dampingFraction: 0.72), value: activeDigits.count)
                         }
-                        let _ = visibleSlots
                     }
                     .frame(height: 24)
                     .accessibilityElement(children: .ignore)
@@ -530,8 +528,11 @@ private struct ParentChannelsManagerView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Xóa tìm kiếm kênh" : "Clear Channel Search")
                         }
                     }
                     .padding(.horizontal, 13)
@@ -937,10 +938,13 @@ private struct ParentChannelsManagerView: View {
                                                     store.removePlaylist(pl.id, from: ch)
                                                 } label: {
                                                     Image(systemName: "xmark.circle.fill")
-                                                        .font(.system(size: 12))
+                                                        .font(.system(size: 13))
                                                         .foregroundStyle(.secondary)
+                                                        .frame(minWidth: 28, minHeight: 28)
+                                                        .contentShape(Rectangle())
                                                 }
-                                                .buttonStyle(.plain)
+                                                .buttonStyle(TactileControlButtonStyle())
+                                                .accessibilityLabel(store.language == .vi ? "Gỡ playlist \(pl.title)" : "Remove playlist \(pl.title)")
                                             }
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
@@ -965,6 +969,9 @@ private struct ParentChannelsManagerView: View {
             if store.channels.count >= 4 {
                 showCuratedStrip = false
             }
+        }
+        .onDisappear {
+            searchTask?.cancel()
         }
         .sheet(item: $activeChannelSheet) { sheet in
             switch sheet {
@@ -1268,10 +1275,13 @@ private struct ChannelPlaylistPickerSheet: View {
                         if !filterText.isEmpty {
                             Button { filterText = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
+                            .accessibilityLabel(store.language == .vi ? "Xóa lọc playlist" : "Clear Playlist Filter")
                         }
                     }
                     .padding(.horizontal, 10)
@@ -1939,10 +1949,13 @@ private struct ParentVideosManagerView: View {
                     if !videoSearchQuery.isEmpty {
                         Button { videoSearchQuery = "" } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityLabel(store.language == .vi ? "Xóa tìm kiếm video" : "Clear Video Search")
                     }
                 }
                 .padding(.horizontal, 12)
@@ -2630,7 +2643,7 @@ private struct ParentKidsTimeView: View {
                             } label: {
                                 Image(systemName: "trash.fill")
                                     .font(.subheadline.weight(.bold))
-                                    .frame(width: 44, height: 38)
+                                    .frame(width: 44, height: 44)
                                     .background(BrandPalette.red.opacity(0.14))
                                     .foregroundStyle(BrandPalette.red)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

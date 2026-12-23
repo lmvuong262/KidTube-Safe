@@ -129,7 +129,7 @@ struct KidsTubeRootView: View {
                     .ignoresSafeArea()
 
                 // Layer 2: Seasonal Backdrop Artwork (Moon, Branches, Waves, Nebula — behind cards)
-                FestiveBackdropAtmosphere(theme: store.festiveTheme)
+                FestiveBackdropAtmosphere(theme: store.festiveTheme, colorScheme: colorScheme).equatable()
 
                 // Layer 3: Realistic Falling / Floating Effects STRICTLY BEHIND Video Cards!
                 FestiveParticlesOverlay(theme: store.festiveTheme, isActive: shouldAnimateParticles)
@@ -647,10 +647,10 @@ struct KidsTubeRootView: View {
                             Button { store.searchQuery = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileControlButtonStyle())
                             .accessibilityLabel(store.language == .vi ? "Xóa tìm kiếm" : "Clear Search")
                         }
                     }
@@ -796,7 +796,7 @@ struct KidsTubeRootView: View {
             if store.festiveTheme == .classic {
                 Divider().opacity(0.45)
             } else {
-                FestiveHeaderGarland(theme: store.festiveTheme)
+                FestiveHeaderGarland(theme: store.festiveTheme, colorScheme: colorScheme).equatable()
             }
         }
         .background(.regularMaterial)
@@ -1070,6 +1070,7 @@ struct KidsTubeRootView: View {
                                 showFrameCharacters: store.frameCharactersEnabled,
                                 isFavorite: store.isFavorite(vid.id),
                                 language: store.language,
+                                colorScheme: colorScheme,
                                 onToggleFav: { store.toggleFavorite(vid) },
                                 onTap: { store.playVideo(vid) }
                             )
@@ -1282,6 +1283,7 @@ struct KidsTubeRootView: View {
                                 showFrameCharacters: store.frameCharactersEnabled,
                                 isFavorite: true,
                                 language: store.language,
+                                colorScheme: colorScheme,
                                 onToggleFav: { store.toggleFavorite(vid) },
                                 onTap: { store.playVideo(vid) }
                             )
@@ -1709,6 +1711,7 @@ private struct KidsVideoCard: View, Equatable {
     let showFrameCharacters: Bool
     let isFavorite: Bool
     let language: AppLanguage
+    let colorScheme: ColorScheme
     let onToggleFav: () -> Void
     let onTap: () -> Void
 
@@ -1719,9 +1722,8 @@ private struct KidsVideoCard: View, Equatable {
             && lhs.showFrameCharacters == rhs.showFrameCharacters
             && lhs.isFavorite == rhs.isFavorite
             && lhs.language == rhs.language
+            && lhs.colorScheme == rhs.colorScheme
     }
-
-    @Environment(\.colorScheme) private var colorScheme
     private var themeAccent: Color { theme.accentColor }
     private var readableThemeAccent: Color { theme.readableAccentColor(for: colorScheme) }
     private var isClassic: Bool { theme == .classic }

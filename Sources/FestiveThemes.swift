@@ -1070,9 +1070,9 @@ struct KidsTubeBrandMark: View {
 
 // MARK: - Ambient Backdrop Artwork (Rendered BEHIND All Video Cards)
 
-struct FestiveBackdropAtmosphere: View {
+struct FestiveBackdropAtmosphere: View, Equatable {
     let theme: FestiveTheme
-    @Environment(\.colorScheme) private var colorScheme
+    let colorScheme: ColorScheme
 
     var body: some View {
         if theme != .classic {
@@ -1254,9 +1254,9 @@ struct FestiveBackdropAtmosphere: View {
 
 // MARK: - Rich Thematic Header Garland Trim (Sits Cleanly Below Header, Never Overlaps Logo!)
 
-struct FestiveHeaderGarland: View {
+struct FestiveHeaderGarland: View, Equatable {
     let theme: FestiveTheme
-    @Environment(\.colorScheme) private var colorScheme
+    let colorScheme: ColorScheme
 
     var body: some View {
         if theme != .classic {
@@ -2061,7 +2061,7 @@ struct FestiveThemePickerSheet: View {
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
                                             Text(theme.effectLabel(lang: store.language))
-                                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                                .font(.system(.caption, design: .rounded).weight(.semibold))
                                                 .foregroundStyle(.white.opacity(0.90))
                                                 .lineLimit(1)
                                         }
@@ -2099,7 +2099,9 @@ struct FestiveThemePickerSheet: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
+                            .accessibilityLabel("\(theme.title(lang: store.language)), \(theme.effectLabel(lang: store.language))")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
 
@@ -2348,12 +2350,18 @@ struct ThemedLoadingIndicator: View {
         }
         .onAppear {
             guard !reduceMotion else { return }
+            isSpinning = false
+            isPulsing = false
             withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
                 isSpinning = true
             }
             withAnimation(.easeInOut(duration: 0.90).repeatForever(autoreverses: true)) {
                 isPulsing = true
             }
+        }
+        .onDisappear {
+            isSpinning = false
+            isPulsing = false
         }
     }
 }

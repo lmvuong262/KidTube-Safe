@@ -935,7 +935,14 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                     markVideoPlayingNow(data.duration, data.muted);
                   }
                 } else if (data.__bapBoVideoEvt === 'timeupdate') {
-                  if (isWarmSwitchPending || !hasStartedPlaying) return;
+                  if (isWarmSwitchPending) return;
+                  if (!hasStartedPlaying) {
+                    if (shouldAutoplayOnReady && !userInitiatedPause && !data.paused) {
+                      markVideoPlayingNow(data.duration, data.muted);
+                    } else {
+                      return;
+                    }
+                  }
                   var t = Number(data.current || 0);
                   var d = Number(data.duration || 0);
                   if (t >= 0) {
@@ -1135,7 +1142,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                 return window.bapBoMountIframe(vid, startSec, seq, ccFlagVal);
               }
 
-              // Silence previous video immediately in <5ms
+              // Silence previous video & reset iframe autoplay/firstFrame flags in <5ms
+              sendDirectVideoCmd('prepareSwitch', null);
               sendDirectVideoCmd('pause', null);
               try { if (typeof player.pauseVideo === 'function') player.pauseVideo(); } catch (e) {}
 
@@ -2012,8 +2020,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             if (videoHooked !== video) {
               videoHooked = video;
               var wantsAutoplay = (String(window.location.search || '').indexOf('autoplay=1') !== -1);
-              var initialAutoplayDone = false;
+              window.__bapBoInitialAutoplayDone = false;
+              window.__bapBoFirstFrameSrc = '';
               var lastEmitTimeMs = 0;
+              var lastObservedSrc = String(video.currentSrc || '');
               var emitParentEvt = function(evtType) {
                 try {
                   window.parent.postMessage(JSON.stringify({
@@ -2025,12 +2035,21 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   }), '*');
                 } catch (e) {}
               };
+              var resetForNewSourceIfNeeded = function() {
+                var curSrc = String(video.currentSrc || '');
+                if (curSrc && curSrc !== lastObservedSrc) {
+                  lastObservedSrc = curSrc;
+                  window.__bapBoInitialAutoplayDone = false;
+                  window.__bapBoFirstFrameSrc = '';
+                }
+              };
               var pulseClean = function() {
                 cleanEmbedDOM();
                 setTimeout(cleanEmbedDOM, 120);
               };
               var kickInitialAutoplay = function() {
-                if (!wantsAutoplay || initialAutoplayDone) return;
+                resetForNewSourceIfNeeded();
+                if (!wantsAutoplay || window.__bapBoInitialAutoplayDone) return;
                 try {
                   if (video.paused && !video.ended) {
                     var p = video.play();
@@ -2038,17 +2057,31 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
                   }
                 } catch (e) {}
               };
+              video.addEventListener('emptied', function() {
+                window.__bapBoInitialAutoplayDone = false;
+                window.__bapBoFirstFrameSrc = '';
+              }, true);
               video.addEventListener('playing', function() {
-                initialAutoplayDone = true;
-                emitParentEvt('firstFrame');
+                resetForNewSourceIfNeeded();
+                window.__bapBoInitialAutoplayDone = true;
+                var curSrc = String(video.currentSrc || 'playing');
+                if (window.__bapBoFirstFrameSrc !== curSrc) {
+                  window.__bapBoFirstFrameSrc = curSrc;
+                  emitParentEvt('firstFrame');
+                }
               }, true);
               video.addEventListener('timeupdate', function() {
                 var nowMs = Date.now();
                 if (!video.paused && !video.ended && video.readyState >= 2) {
                   if (nowMs - lastEmitTimeMs >= 220) {
                     lastEmitTimeMs = nowMs;
-                    emitParentEvt('firstFrame');
-                    emitParentEvt('timeupdate');
+                    var curSrc = String(video.currentSrc || 'playing');
+                    if (window.__bapBoFirstFrameSrc !== curSrc) {
+                      window.__bapBoFirstFrameSrc = curSrc;
+                      emitParentEvt('firstFrame');
+                    } else {
+                      emitParentEvt('timeupdate');
+                    }
                   }
                 }
               }, true);
@@ -2056,7 +2089,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               video.addEventListener('canplay', kickInitialAutoplay, true);
               video.addEventListener('pause', pulseClean, true);
               video.addEventListener('ended', pulseClean, true);
-              setTimeout(function() { initialAutoplayDone = true; }, 4500);
+              setTimeout(function() { window.__bapBoInitialAutoplayDone = true; }, 4500);
             }
           }
 
@@ -2084,7 +2117,10 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
               var dv = document.querySelector('video');
               if (dv) {
                 var cmd = data.__bapBoDirectCmd;
-                if (cmd === 'play') {
+                if (cmd === 'prepareSwitch') {
+                  window.__bapBoInitialAutoplayDone = false;
+                  window.__bapBoFirstFrameSrc = '';
+                } else if (cmd === 'play') {
                   if (dv.paused && !dv.ended) {
                     var dp = dv.play();
                     if (dp && typeof dp.catch === 'function') dp.catch(function() {});
@@ -3025,6 +3061,7 @@ struct KidsPlayerOverlay: View {
                 ?? store.approvedVideosById[newVideoId]
                 ?? video
             openingRelatedId = nil
+            minimizeDragY = 0
             refreshRelatedVideos(for: current)
             wireEngineCallbacks()
             startPlayback(for: current)
@@ -4682,6 +4719,16 @@ struct KidsPlayerOverlay: View {
                 }
                 triggerSkip(seconds: zone == 2 ? 10 : -10, isRight: zone == 2)
             }
+            return
+        }
+
+        // Single tap while PAUSED on center zone: resume playback cleanly instead of dead-toggling an always-visible HUD!
+        if !engine.isPlaying && !engine.isStartingPlayback && !engine.playbackError && zone == 1 {
+            lastTapTimestamp = now
+            lastTapZone = zone
+            HapticFeedback.impactLight()
+            engine.resumePlay()
+            revealControlsHUD(fromSingleTap: false)
             return
         }
 

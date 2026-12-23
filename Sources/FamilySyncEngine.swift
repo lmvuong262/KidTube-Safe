@@ -468,10 +468,11 @@ extension LocalWiFiMeshController: MCNearbyServiceAdvertiserDelegate {
                 return
             }
             if let ctx = context, let roomTag = String(data: ctx, encoding: .utf8) {
-                let accept = roomTag == String(self.activeRoomId.prefix(16))
+                let accept = !self.activeRoomId.isEmpty && roomTag == String(self.activeRoomId.prefix(16))
                 invitationHandler(accept, accept ? sess : nil)
             } else {
-                invitationHandler(true, sess)
+                // Fail-closed: reject unknown peers without a valid room context token
+                invitationHandler(false, nil)
             }
         }
     }

@@ -83,6 +83,7 @@ final class KidsTubeStore: ObservableObject {
     private var autoRefreshTimer: AnyCancellable?
     private var isAppActive: Bool = true
     private var unsavedWatchTickCounter: Int = 0
+    private var pendingHistoryWatchSeconds: [String: Int] = [:]
     private var activeSyncOps: Int = 0
     private var isFullChannelSyncRunning: Bool = false
     private var lastDayCheckStamp: String = ""
@@ -878,6 +879,7 @@ final class KidsTubeStore: ObservableObject {
 
     func closePlayer() {
         stopActivePlayback()
+        flushPendingHistoryWatchSeconds()
         unsavedWatchTickCounter = 0
         rebuildDerivedCache()
         flushSaveNow()
@@ -1041,6 +1043,19 @@ final class KidsTubeStore: ObservableObject {
             }
     }
 
+    private func flushPendingHistoryWatchSeconds() {
+        guard !pendingHistoryWatchSeconds.isEmpty else { return }
+        let pending = pendingHistoryWatchSeconds
+        pendingHistoryWatchSeconds.removeAll()
+        let now = Date()
+        for (histKey, deltaSec) in pending where deltaSec > 0 {
+            if let hIdx = history.firstIndex(where: { $0.id == histKey }) {
+                history[hIdx].watchedSeconds += deltaSec
+                history[hIdx].lastWatchedAt = now
+            }
+        }
+    }
+
     private func tickScreenTime() {
         guard isAppActive else { return }
         refreshDailyCountersIfNeeded()
@@ -1049,13 +1064,11 @@ final class KidsTubeStore: ObservableObject {
            let idx = children.firstIndex(where: { $0.id == activeChild.id }) {
             children[idx].watchedSecondsToday += 5
             let histKey = "\(activeChild.id)_\(playing.id)"
-            if let hIdx = history.firstIndex(where: { $0.id == histKey }) {
-                history[hIdx].watchedSeconds += 5
-                history[hIdx].lastWatchedAt = Date()
-            }
+            pendingHistoryWatchSeconds[histKey, default: 0] += 5
             unsavedWatchTickCounter += 1
-            if unsavedWatchTickCounter >= 6 { // Persist watch ticks every 30s without bumping settingsRevision
+            if unsavedWatchTickCounter >= 6 { // Flush batched history ticks & persist every 30s (cuts @Published churn in half!)
                 unsavedWatchTickCounter = 0
+                flushPendingHistoryWatchSeconds()
                 saveActivityToDisk()
             }
         }
@@ -1767,8 +1780,9 @@ final class KidsTubeStore: ObservableObject {
             return
         }
         beginSyncOp()
-        Task {
-            defer { endSyncOp() }
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer { self.endSyncOp() }
 
             // If channel is restricted to playlist(s), sync all attached playlists
             if channel.isRestrictedToPlaylists {
