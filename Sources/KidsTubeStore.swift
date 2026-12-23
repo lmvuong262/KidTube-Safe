@@ -106,6 +106,9 @@ final class KidsTubeStore: ObservableObject {
     private var cachedBlockedStatusCount: Int = 0
     private var cachedTotalShortsCount: Int = 0
     private var cachedContinueWatching: [(video: ManagedVideo, position: Int)] = []
+    private var cachedFavoriteVideos: [ManagedVideo] = []
+    private var cachedHistoryForActiveChild: [WatchHistoryEntry] = []
+    private var cachedCategoryWatchStats: [(category: LearningCategory, minutes: Int)] = []
     private var cachedFilteredVideos: [ManagedVideo] = []
 
     private func beginSyncOp() {
@@ -117,13 +120,6 @@ final class KidsTubeStore: ObservableObject {
         activeSyncOps = max(0, activeSyncOps - 1)
         isSyncing = activeSyncOps > 0
     }
-
-    private static let dayStampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 
     init() {
         let fm = FileManager.default
@@ -143,8 +139,17 @@ final class KidsTubeStore: ObservableObject {
         startTimers()
     }
 
+    deinit {
+        screenTimeTimer?.cancel()
+        autoRefreshTimer?.cancel()
+        pendingSaveTask?.cancel()
+        toastDismissTask?.cancel()
+        syncCancellables.removeAll()
+    }
+
     static func todayStamp() -> String {
-        dayStampFormatter.string(from: Date())
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
     }
 
     func setAppActive(_ active: Bool) {
@@ -278,6 +283,9 @@ final class KidsTubeStore: ObservableObject {
         let previousLocalChildId = activeChildId
         let previousTheme = festiveTheme
 
+        // Flush any buffered local watch ticks before merging remote history
+        flushPendingHistoryWatchSeconds()
+
         // 1. Always merge Watch History (latest timestamp per child+video)
         var histMap = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.lastWatchedAt >= b.lastWatchedAt ? a : b })
         var histChanged = false
@@ -392,7 +400,7 @@ final class KidsTubeStore: ObservableObject {
         rebuildDerivedCache()
         // Stop playback immediately if currently playing channel/video was locked/blocked/hidden on another device
         if let playing = activeVideo {
-            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            let stillAllowed = cachedApprovedVideosById[playing.id] != nil
             if !stillAllowed {
                 stopActivePlayback()
             }
@@ -400,6 +408,7 @@ final class KidsTubeStore: ObservableObject {
 
         if didMutateAny {
             sanitizeState()
+            refreshDailyCountersIfNeeded(force: true)
             evaluateScreenTimeLock()
             writeLocalOnlyToDisk()
             if shouldApplySettings {
@@ -566,14 +575,30 @@ final class KidsTubeStore: ObservableObject {
         cachedCategoryCounts = catCounts
         cachedVisibleCountByChannel = chVisibleCounts
 
-        // 4. Continue watching strip (sorted once)
-        let childHist = history
-            .filter { $0.childId == cid && $0.lastPositionSeconds >= 10 && approvedById[$0.videoId] != nil }
+        // 4. Favorites, History, Continue Watching & Category Watch Stats (precomputed O(1) for 60fps tabs!)
+        cachedFavoriteVideos = approvedList.filter { cachedActiveFavoriteIDSet.contains($0.id) }
+
+        let allChildHist = history.filter { $0.childId == cid }
+        let approvedChildHist = allChildHist
+            .filter { approvedById[$0.videoId] != nil }
             .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
-        cachedContinueWatching = childHist.prefix(8).compactMap { entry in
-            guard let vid = approvedById[entry.videoId] else { return nil }
-            return (vid, entry.lastPositionSeconds)
+        cachedHistoryForActiveChild = approvedChildHist
+
+        cachedContinueWatching = approvedChildHist
+            .filter { $0.lastPositionSeconds >= 10 }
+            .prefix(8)
+            .compactMap { entry in
+                guard let vid = approvedById[entry.videoId] else { return nil }
+                return (vid, entry.lastPositionSeconds)
+            }
+
+        var catWatchTotals: [LearningCategory: Int] = [:]
+        for entry in allChildHist {
+            catWatchTotals[entry.category, default: 0] += entry.watchedSeconds
         }
+        cachedCategoryWatchStats = catWatchTotals
+            .map { ($0.key, max(1, $0.value / 60)) }
+            .sorted { $0.minutes > $1.minutes }
 
         rebuildFilteredCache()
     }
@@ -694,8 +719,8 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func setAllowShorts(_ enabled: Bool) {
+        guard allowShorts != enabled else { return }
         allowShorts = enabled
-        rebuildDerivedCache()
         if !enabled && activeVideo?.isShortVideo == true {
             stopActivePlayback()
         }
@@ -713,14 +738,11 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var favoriteVideosForActiveChild: [ManagedVideo] {
-        cachedApprovedVideos.filter { cachedActiveFavoriteIDSet.contains($0.id) }
+        cachedFavoriteVideos
     }
 
     var historyForActiveChild: [WatchHistoryEntry] {
-        let cid = activeChild.id
-        return history
-            .filter { $0.childId == cid && cachedApprovedVideosById[$0.videoId] != nil }
-            .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
+        cachedHistoryForActiveChild
     }
 
     var continueWatchingVideos: [(video: ManagedVideo, position: Int)] {
@@ -732,14 +754,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     var categoryWatchStats: [(category: LearningCategory, minutes: Int)] {
-        var totals: [LearningCategory: Int] = [:]
-        let cid = activeChild.id
-        for entry in history where entry.childId == cid {
-            totals[entry.category, default: 0] += entry.watchedSeconds
-        }
-        return totals
-            .map { ($0.key, max(1, $0.value / 60)) }
-            .sorted { $0.minutes > $1.minutes }
+        cachedCategoryWatchStats
     }
 
     func channel(for id: String) -> ManagedChannel? {
@@ -785,7 +800,7 @@ final class KidsTubeStore: ObservableObject {
         var updatedCount = 0
         for idx in videos.indices {
             let vid = videos[idx]
-            let fallback = channels.first(where: { $0.id == vid.channelId })?.category ?? vid.primaryCategory
+            let fallback = cachedChannelsById[vid.channelId]?.category ?? vid.primaryCategory
             let newCats = VideoAutoCategorizer.classifyVideo(
                 title: vid.title,
                 description: vid.descriptionSnippet,
@@ -816,7 +831,7 @@ final class KidsTubeStore: ObservableObject {
         selectedCategory = .all
         discoveryFeedOrder = []
         if activeVideo != nil { stopActivePlayback() }
-        refreshDailyCountersIfNeeded()
+        refreshDailyCountersIfNeeded(force: true)
         evaluateScreenTimeLock()
         saveActivityToDisk()
     }
@@ -836,7 +851,7 @@ final class KidsTubeStore: ObservableObject {
         evaluateScreenTimeLock()
         guard !isTimeLimitLocked else { return }
 
-        guard approvedVideosForActiveChild.contains(where: { $0.id == video.id }),
+        guard cachedApprovedVideosById[video.id] != nil,
               YouTubeValidator.isValidVideoID(video.id) else {
             showToast(language == .vi ? "Video chưa được phụ huynh phê duyệt." : "Video is not approved.", isError: true)
             return
@@ -871,6 +886,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func stopActivePlayback() {
+        flushPendingHistoryWatchSeconds()
         PersistentYouTubePlayerEngine.shared.stopAndPark()
         AppOrientationDelegate.applyOrientation(AppOrientationDelegate.defaultUnlockedMask)
         isPlayerMinimized = false
@@ -1115,9 +1131,9 @@ final class KidsTubeStore: ObservableObject {
         }
     }
 
-    func refreshDailyCountersIfNeeded() {
+    func refreshDailyCountersIfNeeded(force: Bool = false) {
         let now = Date()
-        if !lastDayCheckStamp.isEmpty && now.timeIntervalSince(lastDayCheckAt) < 60 {
+        if !force && !lastDayCheckStamp.isEmpty && now.timeIntervalSince(lastDayCheckAt) < 60 {
             return
         }
         let today = KidsTubeStore.todayStamp()
@@ -1163,6 +1179,10 @@ final class KidsTubeStore: ObservableObject {
 
     func updateChild(_ updated: ChildProfile) {
         guard let idx = children.firstIndex(where: { $0.id == updated.id }) else { return }
+        let oldSymbol = children[idx].avatarSymbol
+        if oldSymbol.hasPrefix("photo:") && !updated.avatarSymbol.hasPrefix("photo:") {
+            ChildPhotoStorage.removePhotos(for: updated.id)
+        }
         children[idx] = updated
         evaluateScreenTimeLock()
         saveToDisk()
@@ -1175,6 +1195,10 @@ final class KidsTubeStore: ObservableObject {
         }
         ChildPhotoStorage.removePhotos(for: child.id)
         let deletingActive = (activeChildId == child.id)
+        let deletedPrefix = "\(child.id)_"
+        for key in Array(pendingHistoryWatchSeconds.keys) where key.hasPrefix(deletedPrefix) {
+            pendingHistoryWatchSeconds.removeValue(forKey: key)
+        }
         children.removeAll { $0.id == child.id }
         history.removeAll { $0.childId == child.id }
         if deletingActive {
@@ -1327,7 +1351,7 @@ final class KidsTubeStore: ObservableObject {
         // Immediately stop playback if active video is no longer permitted under playlist restriction
         rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == channel.id {
-            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            let stillAllowed = cachedApprovedVideosById[playing.id] != nil
             if !stillAllowed { stopActivePlayback() }
         }
         saveToDisk()
@@ -1404,13 +1428,25 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func removeChannel(byId channelId: String) {
-        guard let ch = channels.first(where: { $0.id == channelId }) else { return }
+        guard let ch = cachedChannelsById[channelId] ?? channels.first(where: { $0.id == channelId }) else { return }
         removeChannel(ch)
     }
 
     func removeChannel(_ channel: ManagedChannel) {
+        let removedVideoIDs = Set(videos.filter { $0.channelId == channel.id }.map { $0.id })
         channels.removeAll { $0.id == channel.id }
         videos.removeAll { $0.channelId == channel.id }
+        if !removedVideoIDs.isEmpty {
+            history.removeAll { removedVideoIDs.contains($0.videoId) }
+            for idx in children.indices {
+                children[idx].favoriteVideoIDs.removeAll { removedVideoIDs.contains($0) }
+            }
+            for key in Array(pendingHistoryWatchSeconds.keys) {
+                if let sep = key.lastIndex(of: "_"), removedVideoIDs.contains(String(key[key.index(after: sep)...])) {
+                    pendingHistoryWatchSeconds.removeValue(forKey: key)
+                }
+            }
+        }
         if activeVideo?.channelId == channel.id { stopActivePlayback() }
         if selectedChannelId == channel.id { selectedChannelId = nil; selectedPlaylistId = nil }
         saveToDisk()
@@ -1447,7 +1483,7 @@ final class KidsTubeStore: ObservableObject {
             showToast(language == .vi ? "Link hoặc ID video YouTube không hợp lệ." : "Invalid YouTube video URL or ID.", isError: true)
             return
         }
-        guard let ch = channels.first(where: { $0.id == channelId }) ?? channels.first else {
+        guard let ch = (channelId.flatMap { cachedChannelsById[$0] }) ?? channels.first(where: { $0.id == channelId }) ?? channels.first else {
             showToast(language == .vi ? "Hãy thêm ít nhất 1 kênh trước." : "Add at least one channel first.", isError: true)
             return
         }
@@ -1560,7 +1596,7 @@ final class KidsTubeStore: ObservableObject {
             // Immediately stop active playback if playing video on this channel is NOT in the playlist(s)
             rebuildDerivedCache()
             if let playing = activeVideo, playing.channelId == targetChannel.id {
-                let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+                let stillAllowed = cachedApprovedVideosById[playing.id] != nil
                 if !stillAllowed { stopActivePlayback() }
             }
 
@@ -1581,7 +1617,7 @@ final class KidsTubeStore: ObservableObject {
     @discardableResult
     func addMultiplePlaylists(_ summaries: [YouTubeChannelPlaylistSummary], to channelId: String) async -> Int {
         guard !summaries.isEmpty else { return 0 }
-        guard let targetChannel = channels.first(where: { $0.id == channelId }) else {
+        guard let targetChannel = cachedChannelsById[channelId] ?? channels.first(where: { $0.id == channelId }) else {
             showToast(language == .vi ? "Không tìm thấy kênh." : "Channel not found.", isError: true)
             return 0
         }
@@ -1660,7 +1696,7 @@ final class KidsTubeStore: ObservableObject {
 
         rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == targetChannel.id {
-            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            let stillAllowed = cachedApprovedVideosById[playing.id] != nil
             if !stillAllowed { stopActivePlayback() }
         }
 
@@ -1713,7 +1749,7 @@ final class KidsTubeStore: ObservableObject {
             let ch = channels[idx]
             rebuildDerivedCache()
             if let playing = activeVideo, playing.channelId == ch.id {
-                let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+                let stillAllowed = cachedApprovedVideosById[playing.id] != nil
                 if !stillAllowed { stopActivePlayback() }
             }
             saveToDisk()
@@ -1756,7 +1792,7 @@ final class KidsTubeStore: ObservableObject {
 
         rebuildDerivedCache()
         if let playing = activeVideo, playing.channelId == channel.id {
-            let stillAllowed = approvedVideosForActiveChild.contains(where: { $0.id == playing.id })
+            let stillAllowed = cachedApprovedVideosById[playing.id] != nil
             if !stillAllowed { stopActivePlayback() }
         }
 
@@ -2321,6 +2357,7 @@ final class KidsTubeStore: ObservableObject {
     }
 
     func flushSaveNow() {
+        flushPendingHistoryWatchSeconds()
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
         let snapshot = makeBackupPayload()

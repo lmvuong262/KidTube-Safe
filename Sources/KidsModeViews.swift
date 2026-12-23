@@ -65,6 +65,7 @@ struct KidsTubeRootView: View {
     @State private var activeSheet: KidsRootSheet? = nil
     @State private var pendingOpenParentDashboard = false
     @State private var showSearchBar = false
+    @FocusState private var isSearchFieldFocused: Bool
 
     // Full-content scroll immersion state
     @State private var isChromeHidden = false
@@ -330,7 +331,7 @@ struct KidsTubeRootView: View {
                 if store.isSyncing {
                     ThemedLoadingIndicator(theme: store.festiveTheme, size: 22)
                     Text(store.language == .vi ? "Đang làm mới video..." : "Refreshing videos...")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .font(.system(.caption, design: .rounded).weight(.bold))
                         .foregroundStyle(readableAccent)
                 } else {
                     Image(systemName: "arrow.down.circle.fill")
@@ -366,7 +367,7 @@ struct KidsTubeRootView: View {
     private var iPadSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                KidsTubeBrandMark(compact: false, narrow: true, theme: store.festiveTheme)
+                KidsTubeBrandMark(compact: false, narrow: true, theme: store.festiveTheme, colorScheme: colorScheme).equatable()
                 Spacer(minLength: 0)
                 Button {
                     HapticFeedback.selectionChanged()
@@ -622,7 +623,7 @@ struct KidsTubeRootView: View {
                         store.searchQuery = ""
                         homeDisplayLimit = 48
                     } label: {
-                        KidsTubeBrandMark(compact: isCompactHeight || availableWidth < 340, narrow: availableWidth < 390, theme: store.festiveTheme)
+                        KidsTubeBrandMark(compact: isCompactHeight || availableWidth < 340, narrow: availableWidth < 390, theme: store.festiveTheme, colorScheme: colorScheme).equatable()
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -694,7 +695,12 @@ struct KidsTubeRootView: View {
                     Button {
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                             showSearchBar.toggle()
-                            if !showSearchBar { store.searchQuery = "" }
+                            if showSearchBar {
+                                isSearchFieldFocused = true
+                            } else {
+                                isSearchFieldFocused = false
+                                store.searchQuery = ""
+                            }
                         }
                     } label: {
                         Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
@@ -813,13 +819,18 @@ struct KidsTubeRootView: View {
             .font(.system(.subheadline, design: .rounded))
             .textInputAutocapitalization(.never)
             .disableAutocorrection(true)
+            .submitLabel(.search)
+            .focused($isSearchFieldFocused)
 
             if !store.searchQuery.isEmpty {
                 Button { store.searchQuery = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileControlButtonStyle())
+                .accessibilityLabel(store.language == .vi ? "Xóa tìm kiếm" : "Clear Search")
             }
         }
         .padding(.horizontal, 14)
@@ -843,16 +854,18 @@ struct KidsTubeRootView: View {
                             Image(systemName: tab.iconName)
                                 .font(.system(size: 12, weight: .bold))
                             Text(tab.title(lang: store.language))
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .font(.system(.caption, design: .rounded).weight(.bold))
                                 .lineLimit(1)
                         }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
                         .background(active ? activeAccent : Color(uiColor: .secondarySystemGroupedBackground))
-                        .foregroundStyle(active ? .white : .primary)
-                        .clipShape(Capsule())
+                        .foregroundStyle(active ? Color.white : Color.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(TactileControlButtonStyle())
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 12)
@@ -1261,16 +1274,34 @@ struct KidsTubeRootView: View {
                 pullToRefreshHeader
 
                 if items.isEmpty {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Image(systemName: "heart.circle.fill")
-                            .font(.system(size: 50))
-                            .foregroundStyle(activeAccent.opacity(0.45))
+                            .font(.system(size: 46))
+                            .foregroundStyle(activeAccent.opacity(0.55))
                         Text(store.language == .vi ? "Chưa có video yêu thích" : "No favorites yet")
-                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .font(.system(.headline, design: .rounded).weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text(store.language == .vi ? "Chạm biểu tượng trái tim trên bất kỳ video nào để lưu vào đây." : "Tap the heart icon on any video to save it here.")
+                            .font(.system(.subheadline, design: .rounded))
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Button {
+                            selectBottomTab(.home, withHaptic: true)
+                        } label: {
+                            Text(store.language == .vi ? "Khám phá Trang chủ" : "Explore Home")
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 44)
+                                .background(activeAccent)
+                                .foregroundStyle(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
+                    .padding(.top, 64)
                 } else {
                     let hasCornerArt = store.festiveTheme != .classic && store.frameCharactersEnabled
                     LazyVGrid(columns: cols, spacing: hasCornerArt ? 22 : 14) {
@@ -1315,16 +1346,34 @@ struct KidsTubeRootView: View {
                 ScrollOffsetAnchor()
 
                 if entries.isEmpty {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 50))
-                            .foregroundStyle(activeAccent.opacity(0.45))
+                            .font(.system(size: 46))
+                            .foregroundStyle(activeAccent.opacity(0.55))
                         Text(store.language == .vi ? "Chưa có lịch sử xem" : "No history yet")
-                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .font(.system(.headline, design: .rounded).weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text(store.language == .vi ? "Các video bé đã xem sẽ xuất hiện ở đây để mở lại nhanh." : "Videos your child watches will appear here for quick replay.")
+                            .font(.system(.subheadline, design: .rounded))
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Button {
+                            selectBottomTab(.home, withHaptic: true)
+                        } label: {
+                            Text(store.language == .vi ? "Khám phá Trang chủ" : "Explore Home")
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 44)
+                                .background(activeAccent)
+                                .foregroundStyle(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactileControlButtonStyle())
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
+                    .padding(.top, 64)
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(entries) { entry in
@@ -1827,7 +1876,7 @@ private struct KidsVideoCard: View, Equatable {
         .overlay(
             Group {
                 if !isClassic {
-                    FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19, showCornerCharacters: showFrameCharacters)
+                    FestiveVideoCardFrameOverlay(theme: theme, cornerRadius: 19, showCornerCharacters: showFrameCharacters, colorScheme: colorScheme).equatable()
                 }
             }
         )
@@ -1885,6 +1934,12 @@ private struct ChildProfileSwitcherSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             }
                             .buttonStyle(TactileVideoButtonStyle(cornerRadius: 20))
+                            .accessibilityLabel(
+                                store.language == .vi
+                                    ? "Hồ sơ \(child.nickname), giới hạn \(child.dailyLimitMinutes) phút mỗi ngày"
+                                    : "Profile \(child.nickname), \(child.dailyLimitMinutes) minutes daily limit"
+                            )
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
 
@@ -1925,6 +1980,7 @@ struct ChildProfileEditorSheet: View {
     @State private var selectedHex: String = "FF6B35"
     @State private var selectedAgeBand: String = "6-8"
     @State private var showPhotoPicker = false
+    @State private var pendingPickedImage: UIImage? = nil
 
     private var accent: Color { store.festiveTheme.accentColor }
 
@@ -1935,8 +1991,22 @@ struct ChildProfileEditorSheet: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
                     VStack(spacing: 12) {
-                        ChildAvatarPreview(symbol: selectedSymbol, colorHex: selectedHex, size: 96)
-                            .shadow(color: ColorHex.color(from: selectedHex).opacity(0.35), radius: 10, y: 4)
+                        Group {
+                            if let stagedImg = pendingPickedImage {
+                                Image(uiImage: stagedImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 96, height: 96)
+                                    .clipShape(Circle())
+                                    .overlay(
+                                        Circle()
+                                            .stroke(ColorHex.color(from: selectedHex).opacity(0.88), lineWidth: 5.0)
+                                    )
+                            } else {
+                                ChildAvatarPreview(symbol: selectedSymbol, colorHex: selectedHex, size: 96)
+                            }
+                        }
+                        .shadow(color: ColorHex.color(from: selectedHex).opacity(0.35), radius: 10, y: 4)
 
                         Button {
                             HapticFeedback.selectionChanged()
@@ -1957,6 +2027,7 @@ struct ChildProfileEditorSheet: View {
 
                         TextField(store.language == .vi ? "Tên bé" : "Child Name", text: $nickname)
                             .font(.system(.headline, design: .rounded).weight(.bold))
+                            .submitLabel(.done)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -1976,7 +2047,7 @@ struct ChildProfileEditorSheet: View {
                                         .padding(.horizontal, 13)
                                         .padding(.vertical, 6)
                                         .background(active ? accent : Color(uiColor: .secondarySystemGroupedBackground))
-                                        .foregroundStyle(active ? .white : .primary)
+                                        .foregroundStyle(active ? Color.white : Color.primary)
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(TactileControlButtonStyle())
@@ -1997,10 +2068,11 @@ struct ChildProfileEditorSheet: View {
 
                         LazyVGrid(columns: cuteColumns, spacing: 10) {
                             ForEach(ChildProfile.chibiOptions) { opt in
-                                let isChosen = selectedSymbol == opt.symbolValue
+                                let isChosen = (pendingPickedImage == nil) && (selectedSymbol == opt.symbolValue)
                                 Button {
                                     HapticFeedback.selectionChanged()
                                     withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                                        pendingPickedImage = nil
                                         selectedSymbol = opt.symbolValue
                                         selectedHex = opt.defaultHex
                                     }
@@ -2014,7 +2086,7 @@ struct ChildProfileEditorSheet: View {
                                             )
                                         Text(opt.label(lang: store.language))
                                             .font(.system(size: 11, weight: isChosen ? .heavy : .semibold, design: .rounded))
-                                            .foregroundStyle(isChosen ? accent : .primary)
+                                            .foregroundStyle(isChosen ? accent : Color.primary)
                                             .lineLimit(1)
                                     }
                                     .padding(.vertical, 6)
@@ -2039,10 +2111,11 @@ struct ChildProfileEditorSheet: View {
 
                         LazyVGrid(columns: cuteColumns, spacing: 10) {
                             ForEach(ChildProfile.cuteIconOptions) { opt in
-                                let isChosen = selectedSymbol == opt.symbolValue
+                                let isChosen = (pendingPickedImage == nil) && (selectedSymbol == opt.symbolValue)
                                 Button {
                                     HapticFeedback.selectionChanged()
                                     withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                                        pendingPickedImage = nil
                                         selectedSymbol = opt.symbolValue
                                         selectedHex = opt.defaultHex
                                     }
@@ -2056,7 +2129,7 @@ struct ChildProfileEditorSheet: View {
                                             )
                                         Text(opt.label(lang: store.language))
                                             .font(.system(size: 10.5, weight: isChosen ? .heavy : .semibold, design: .rounded))
-                                            .foregroundStyle(isChosen ? accent : .primary)
+                                            .foregroundStyle(isChosen ? accent : Color.primary)
                                             .lineLimit(1)
                                     }
                                     .padding(.vertical, 6)
@@ -2134,10 +2207,8 @@ struct ChildProfileEditorSheet: View {
             }
             .sheet(isPresented: $showPhotoPicker) {
                 ChildPhotoPicker { pickedImage in
-                    if let savedSymbol = ChildPhotoStorage.saveAvatarPhoto(pickedImage, for: child.id) {
-                        HapticFeedback.selectionChanged()
-                        selectedSymbol = savedSymbol
-                    }
+                    HapticFeedback.selectionChanged()
+                    pendingPickedImage = pickedImage
                 }
             }
             .onAppear {
@@ -2145,6 +2216,7 @@ struct ChildProfileEditorSheet: View {
                 selectedSymbol = child.avatarSymbol
                 selectedHex = child.avatarColorHex
                 selectedAgeBand = child.ageBand
+                pendingPickedImage = nil
             }
         }
         .navigationViewStyle(.stack)
@@ -2153,9 +2225,14 @@ struct ChildProfileEditorSheet: View {
     private func saveChanges() {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        var finalSymbol = selectedSymbol
+        if let stagedImg = pendingPickedImage,
+           let savedSymbol = ChildPhotoStorage.saveAvatarPhoto(stagedImg, for: child.id) {
+            finalSymbol = savedSymbol
+        }
         var updated = child
         updated.nickname = trimmed
-        updated.avatarSymbol = selectedSymbol
+        updated.avatarSymbol = finalSymbol
         updated.avatarColorHex = selectedHex
         updated.ageBand = selectedAgeBand
         store.updateChild(updated)
@@ -2193,19 +2270,22 @@ private struct TimeLimitLockedView: View {
                 .padding(.horizontal, 32)
 
             Button {
+                HapticFeedback.selectionChanged()
                 onOpenParentGate()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield.fill")
-                    Text(store.language == .vi ? "Mở khóa" : "Unlock")
+                    Text(store.language == .vi ? "Mở khóa Phụ huynh" : "Parent Unlock")
                         .font(.system(.headline, design: .rounded).weight(.bold))
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 26)
+                .frame(minHeight: 48)
+                .background(store.festiveTheme.accentColor)
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .tint(store.festiveTheme.accentColor)
-            .clipShape(Capsule())
+            .buttonStyle(TactileControlButtonStyle())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())

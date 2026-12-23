@@ -255,14 +255,46 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     var onSaveProgress: ((_ videoId: String, _ seconds: Int) -> Void)?
     var onVideoEnded: ((_ videoId: String) -> Void)?
 
+    private var notificationTokens: [NSObjectProtocol] = []
+
     private override init() {
         super.init()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleMemoryWarning),
-            name: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil
+        let nc = NotificationCenter.default
+        // Route all system & audio notifications strictly onto MainActor (AVAudioSession posts on background threads!)
+        notificationTokens.append(
+            nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleMemoryWarning()
+                }
+            }
         )
+        notificationTokens.append(
+            nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let optsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+                Task { @MainActor [weak self] in
+                    self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optsRaw)
+                }
+            }
+        )
+        notificationTokens.append(
+            nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                Task { @MainActor [weak self] in
+                    self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+                }
+            }
+        )
+    }
+
+    deinit {
+        let nc = NotificationCenter.default
+        for token in notificationTokens {
+            nc.removeObserver(token)
+        }
+        loadingSafetyTask?.cancel()
+        bufferingRevealTask?.cancel()
+        captionFetchTask?.cancel()
     }
 
     // MARK: - Pre-Warming & Lifecycle
@@ -305,6 +337,13 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     func play(videoId: String, startSeconds: Int) {
         guard YouTubeValidator.isValidVideoID(videoId) else { return }
         let safeStart = max(0, startSeconds)
+        // Guard against rapid duplicate taps while the exact same video is already booting cleanly
+        if isPlaybackActive && isStartingPlayback && currentVideoID == videoId && !playbackError && Int(timeline.currentTime) == safeStart {
+            if let vp = activeViewport, let wv = webView, wv.superview !== vp {
+                ensureWebViewAttached(to: vp)
+            }
+            return
+        }
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -413,6 +452,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isPlaying = false
         isBuffering = false
         isStartingPlayback = false
+        isLoadingCaptionTracks = false
         playbackError = false
 
         currentVideoID = ""
@@ -447,6 +487,11 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func pauseForBackground() {
         guard isPlaybackActive else { return }
+        loadingSafetyTask?.cancel()
+        clearBufferingImmediately()
+        if isStartingPlayback {
+            isStartingPlayback = false
+        }
         pause()
     }
 
@@ -462,6 +507,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func resumePlay() {
         playbackError = false
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
         isPlaying = true
         webView?.evaluateJavaScript(
             "if (typeof window.bapBoForcePlay === 'function') { window.bapBoForcePlay(); }",
@@ -549,8 +596,9 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     }
 
     func selectCaptionTrack(_ languageCode: String) {
-        activeCaptionLanguage = languageCode
-        UserDefaults.standard.set(languageCode, forKey: "bapbotv_caption_lang")
+        let safeCode = Self.sanitizeLangCode(languageCode)
+        activeCaptionLanguage = safeCode
+        UserDefaults.standard.set(safeCode, forKey: "bapbotv_caption_lang")
         setCaptionsEnabled(true)
     }
 
@@ -584,9 +632,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
     func setQuality(_ option: VideoQualityOption) {
         selectedQuality = option
         UserDefaults.standard.set(option.rawValue, forKey: "bapbotv_preferred_quality")
-        if option != .auto {
-            activePlaybackQuality = option
-        }
+        activePlaybackQuality = option
         webView?.evaluateJavaScript(
             "if (typeof window.bapBoSetQuality === 'function') { window.bapBoSetQuality('\(option.rawValue)'); }",
             completionHandler: nil
@@ -647,7 +693,14 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
 
     func retryCurrentVideo() {
         guard !currentVideoID.isEmpty else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
         activePlaySeq += 1
+        didFallbackBootForCurrentSeq = false
+        bufferingRevealTask?.cancel()
+        isBuffering = false
+        lastAdvancedTime = -1
+        ignoreTicksUntil = 0
         playbackError = false
         isStartingPlayback = true
         scheduleLoadingSafetyDismiss()
@@ -1630,7 +1683,7 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    @objc private func handleMemoryWarning() {
+    private func handleMemoryWarning() {
         guard !isPlaybackActive, activeViewport == nil else { return }
         webView?.stopLoading()
         webView?.removeFromSuperview()
@@ -1638,6 +1691,37 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
         isEngineBooted = false
         isPlayerReady = false
         warmedSeedVideoID = ""
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard isPlaybackActive,
+              let typeRaw = typeRaw,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+
+        switch type {
+        case .began:
+            if isPlaying {
+                pause()
+            }
+        case .ended:
+            if let optsRaw = optionsRaw {
+                let opts = AVAudioSession.InterruptionOptions(rawValue: optsRaw)
+                if opts.contains(.shouldResume), UIApplication.shared.applicationState == .active {
+                    resumePlay()
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt?) {
+        guard isPlaybackActive, isPlaying,
+              let reasonRaw = reasonRaw,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        if reason == .oldDeviceUnavailable {
+            pause()
+        }
     }
 
     /// 5-Layer CSP-Proof Embed Stripper (isolated .defaultClient world, all frames, only activates inside /embed/).
@@ -2396,6 +2480,28 @@ extension PersistentYouTubePlayerEngine: WKNavigationDelegate, WKUIDelegate, WKS
     ) -> WKWebView? {
         return nil
     }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loadingSafetyTask?.cancel()
+        clearBufferingImmediately()
+        isEngineBooted = false
+        isPlayerReady = false
+        warmedSeedVideoID = ""
+        isPlaying = false
+
+        if isPlaybackActive && !currentVideoID.isEmpty {
+            let resumeAt = Int(timeline.currentTime)
+            if UIApplication.shared.applicationState == .active {
+                activePlaySeq += 1
+                didFallbackBootForCurrentSeq = false
+                isStartingPlayback = true
+                scheduleLoadingSafetyDismiss()
+                bootEngine(videoId: currentVideoID, startSeconds: resumeAt, autoplay: true)
+            } else {
+                isStartingPlayback = false
+            }
+        }
+    }
 }
 
 // MARK: - In-Bounds 320x180 Warmup Anchor (Keeps WKWebView Pre-Warmed Without WebKit Throttling)
@@ -2441,6 +2547,7 @@ private struct PersistentYouTubePlayerViewport: UIViewRepresentable {
 private struct NativePlayerScrubberBar: View {
     @ObservedObject var timeline: PlayerTimelineState
     let accent: Color
+    let language: AppLanguage
     let isLandscape: Bool
     let isMuted: Bool
     let captionsEnabled: Bool
@@ -2529,7 +2636,7 @@ private struct NativePlayerScrubberBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .accessibilityLabel("Độ phân giải video: \(qualityBadgeText)")
+                .accessibilityLabel(language == .vi ? "Độ phân giải video: \(qualityBadgeText)" : "Video quality: \(qualityBadgeText)")
 
                 // Captions / Subtitles Button (44x44pt hit target)
                 Button(action: onOpenCaptions) {
@@ -2544,7 +2651,7 @@ private struct NativePlayerScrubberBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .accessibilityLabel(captionsEnabled ? "Chú thích đang bật" : "Chú thích video")
+                .accessibilityLabel(language == .vi ? (captionsEnabled ? "Chú thích đang bật" : "Chú thích video") : (captionsEnabled ? "Captions On" : "Captions"))
 
                 // Child Touch Lock Button (44x44pt hit target)
                 Button(action: onLockScreen) {
@@ -2558,7 +2665,7 @@ private struct NativePlayerScrubberBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .accessibilityLabel("Khóa cảm ứng màn hình")
+                .accessibilityLabel(language == .vi ? "Khóa cảm ứng màn hình" : "Lock Screen Touch")
 
                 // Mute / Unmute Button (44x44pt hit target)
                 Button(action: onToggleMute) {
@@ -2572,7 +2679,7 @@ private struct NativePlayerScrubberBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .accessibilityLabel(isMuted ? "Bật tiếng" : "Tắt tiếng")
+                .accessibilityLabel(language == .vi ? (isMuted ? "Bật tiếng" : "Tắt tiếng") : (isMuted ? "Unmute" : "Mute"))
 
                 // Portrait <-> Landscape Fullscreen Button (44x44pt hit target)
                 Button(action: onToggleOrientation) {
@@ -2586,12 +2693,15 @@ private struct NativePlayerScrubberBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileControlButtonStyle())
-                .accessibilityLabel(isLandscape ? "Thu nhỏ toàn màn hình" : "Xem toàn màn hình")
+                .accessibilityLabel(language == .vi ? (isLandscape ? "Thu nhỏ toàn màn hình" : "Xem toàn màn hình") : (isLandscape ? "Exit Fullscreen" : "Enter Fullscreen"))
             }
         }
         .padding(.leading, leadingPad)
         .padding(.trailing, trailingPad)
         .padding(.bottom, bottomPad)
+        .onDisappear {
+            if isScrubbing { isScrubbing = false }
+        }
     }
 
     private static func formatTime(_ seconds: Double) -> String {
@@ -2636,6 +2746,7 @@ struct KidsPlayerOverlay: View {
     @State private var hudVisibleBeforeTap: Bool = false
     @State private var controlsAutoHideTask: Task<Void, Never>? = nil
     @State private var skipFeedbackTask: Task<Void, Never>? = nil
+    @State private var orientationResetTask: Task<Void, Never>? = nil
 
     // Interactive Swipe-Down to Minimize & Mini-Player Drag State
     @State private var minimizeDragY: CGFloat = 0
@@ -2645,6 +2756,7 @@ struct KidsPlayerOverlay: View {
     @State private var showSettingsPanel = false
     @State private var isScreenLocked = false
     @State private var showUnlockHint = false
+    @State private var isPressingUnlock = false
     @State private var unlockHintTask: Task<Void, Never>? = nil
     @State private var activeSettingsTab: PlayerSettingsTab = .quality
     @State private var openingRelatedId: String? = nil
@@ -2883,31 +2995,35 @@ struct KidsPlayerOverlay: View {
                                 .foregroundStyle(.white)
                             HStack(spacing: 10) {
                                 Button {
+                                    HapticFeedback.impactLight()
                                     engine.retryCurrentVideo()
                                 } label: {
                                     Text(store.language == .vi ? "Thử lại" : "Retry")
-                                        .font(.system(.caption, design: .rounded).weight(.bold))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
+                                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                        .padding(.horizontal, 18)
+                                        .frame(minHeight: 44)
                                         .background(accent)
                                         .foregroundStyle(.white)
-                                        .clipShape(Capsule())
+                                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
 
                                 if !activeRelated.isEmpty {
                                     Button {
+                                        HapticFeedback.selectionChanged()
                                         playNextRelated()
                                     } label: {
                                         Text(store.language == .vi ? "Video tiếp theo" : "Next Video")
-                                            .font(.system(.caption, design: .rounded).weight(.bold))
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
+                                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                            .padding(.horizontal, 16)
+                                            .frame(minHeight: 44)
                                             .background(Color.white.opacity(0.20))
                                             .foregroundStyle(.white)
-                                            .clipShape(Capsule())
+                                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(TactileControlButtonStyle())
                                 }
                             }
                         }
@@ -3017,29 +3133,48 @@ struct KidsPlayerOverlay: View {
 
                     if showUnlockHint {
                         HStack(spacing: 6) {
-                            Image(systemName: "lock.fill")
+                            Image(systemName: isPressingUnlock ? "lock.open.fill" : "lock.fill")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(accent)
-                            Text(store.language == .vi ? "Giữ 2 giây để mở khóa" : "Hold 2s to unlock")
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                            Text(
+                                isPressingUnlock
+                                    ? (store.language == .vi ? "Đang mở khóa..." : "Unlocking...")
+                                    : (store.language == .vi ? "Giữ 2 giây để mở khóa" : "Hold 2s to unlock")
+                            )
+                            .font(.system(.caption, design: .rounded).weight(.bold))
+                            .foregroundStyle(.white)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(Color.black.opacity(0.76))
-                        .overlay(Capsule().stroke(accent.opacity(0.8), lineWidth: 1.2))
+                        .frame(minHeight: 44)
+                        .background(Color.black.opacity(isPressingUnlock ? 0.88 : 0.76))
+                        .overlay(Capsule().stroke(accent.opacity(isPressingUnlock ? 1.0 : 0.8), lineWidth: isPressingUnlock ? 1.8 : 1.2))
                         .clipShape(Capsule())
-                        .padding(.top, isFullscreen ? 14 : 10)
-                        .padding(.trailing, 16)
-                        .onLongPressGesture(minimumDuration: 1.8) {
-                            HapticFeedback.impactLight()
-                            unlockHintTask?.cancel()
-                            withAnimation(.easeOut(duration: 0.20)) {
-                                isScreenLocked = false
-                                showUnlockHint = false
+                        .scaleEffect(isPressingUnlock ? 1.05 : 1.0)
+                        .animation(.easeOut(duration: 0.16), value: isPressingUnlock)
+                        .padding(.top, isFullscreen ? 10 : 6)
+                        .padding(.trailing, 14)
+                        .onLongPressGesture(
+                            minimumDuration: 1.8,
+                            pressing: { pressing in
+                                isPressingUnlock = pressing
+                                if pressing {
+                                    // Keep unlock pill alive while parent is actively holding!
+                                    unlockHintTask?.cancel()
+                                } else if isScreenLocked && showUnlockHint {
+                                    revealUnlockHint()
+                                }
+                            },
+                            perform: {
+                                HapticFeedback.impactLight()
+                                unlockHintTask?.cancel()
+                                isPressingUnlock = false
+                                withAnimation(.easeOut(duration: 0.20)) {
+                                    isScreenLocked = false
+                                    showUnlockHint = false
+                                }
+                                showQuickStatus(store.language == .vi ? "Đã mở khóa màn hình" : "Screen unlocked")
                             }
-                            showQuickStatus(store.language == .vi ? "Đã mở khóa màn hình" : "Screen unlocked")
-                        }
+                        )
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     }
                 }
@@ -3062,6 +3197,7 @@ struct KidsPlayerOverlay: View {
                 ?? video
             openingRelatedId = nil
             minimizeDragY = 0
+            showSettingsPanel = false
             refreshRelatedVideos(for: current)
             wireEngineCallbacks()
             startPlayback(for: current)
@@ -3079,11 +3215,19 @@ struct KidsPlayerOverlay: View {
             controlsAutoHideTask?.cancel()
             hudInteractiveTask?.cancel()
             skipFeedbackTask?.cancel()
+            orientationResetTask?.cancel()
             quickStatusTask?.cancel()
             unlockHintTask?.cancel()
+            isScrubbing = false
+            showSettingsPanel = false
             isScreenLocked = false
             showUnlockHint = false
+            isPressingUnlock = false
             isExpandedFullscreen = false
+            if store.activeVideo == nil {
+                engine.onSaveProgress = nil
+                engine.onVideoEnded = nil
+            }
         }
     }
 
@@ -3322,6 +3466,7 @@ struct KidsPlayerOverlay: View {
                 NativePlayerScrubberBar(
                     timeline: engine.timeline,
                     accent: accent,
+                    language: store.language,
                     isLandscape: isLandscape,
                     isMuted: engine.isMuted,
                     captionsEnabled: engine.captionsEnabled,
@@ -3579,12 +3724,12 @@ struct KidsPlayerOverlay: View {
                                                         }
                                                     } else if !nextVid.durationText.isEmpty {
                                                         Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
-                                                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                            .font(.system(.caption2, design: .rounded).weight(.bold))
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 2)
-                                                            .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.76))
+                                                            .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.78))
                                                             .foregroundStyle(.white)
-                                                            .clipShape(Capsule())
+                                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                                             .padding(5)
                                                     }
                                                 },
@@ -3771,12 +3916,12 @@ struct KidsPlayerOverlay: View {
                                                     }
                                                 } else if !nextVid.durationText.isEmpty {
                                                     Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
-                                                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                        .font(.system(.caption2, design: .rounded).weight(.bold))
                                                         .padding(.horizontal, 5)
                                                         .padding(.vertical, 2)
-                                                        .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.76))
+                                                        .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.78))
                                                         .foregroundStyle(.white)
-                                                        .clipShape(Capsule())
+                                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                                         .padding(4)
                                                 }
                                             },
@@ -3901,6 +4046,8 @@ struct KidsPlayerOverlay: View {
                     .stroke(Color.white.opacity(0.16), lineWidth: 1.0)
             )
             .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+            .contentShape(Rectangle())
+            .onTapGesture {}
             .padding(isLandscape ? 12 : 10)
         }
     }
@@ -3957,13 +4104,14 @@ struct KidsPlayerOverlay: View {
                         } label: {
                             Text(spd.label)
                                 .font(.system(.caption, design: .rounded).weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, minHeight: 38)
                                 .background(selected ? accent : Color.white.opacity(0.10))
                                 .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -4043,7 +4191,7 @@ struct KidsPlayerOverlay: View {
         let displayedTracks: [CaptionTrackOption] = {
             var seen = Set<String>()
             var result: [CaptionTrackOption] = []
-            result.append(quickAutoTranslateLangs[0])
+            if let firstQuick = quickAutoTranslateLangs.first { result.append(firstQuick) }
             seen.insert("")
             for tr in engine.availableCaptionTracks where seen.insert(tr.languageCode).inserted {
                 result.append(tr)
@@ -4112,13 +4260,14 @@ struct KidsPlayerOverlay: View {
                         } label: {
                             Text(sz.title(lang: store.language))
                                 .font(.system(.caption, design: .rounded).weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, minHeight: 38)
                                 .background(selected ? accent : Color.white.opacity(0.10))
                                 .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -4145,13 +4294,14 @@ struct KidsPlayerOverlay: View {
                                 .font(.system(.caption, design: .rounded).weight(.bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, minHeight: 38)
                                 .background(selected ? accent : Color.white.opacity(0.10))
                                 .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -4176,13 +4326,14 @@ struct KidsPlayerOverlay: View {
                         } label: {
                             Text(pos.title(lang: store.language))
                                 .font(.system(.caption, design: .rounded).weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, minHeight: 38)
                                 .background(selected ? accent : Color.white.opacity(0.10))
                                 .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(TactileControlButtonStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -4419,12 +4570,12 @@ struct KidsPlayerOverlay: View {
                                             .clipped()
                                             .overlay(
                                                 Text(nextVid.isShortVideo ? "SHORTS" : nextVid.durationText)
-                                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                                    .font(.system(.caption2, design: .rounded).weight(.bold))
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
-                                                    .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.75))
+                                                    .background(nextVid.isShortVideo ? accent : Color.black.opacity(0.78))
                                                     .foregroundStyle(.white)
-                                                    .clipShape(Capsule())
+                                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                                     .padding(6),
                                                 alignment: .bottomTrailing
                                             )
@@ -4514,6 +4665,7 @@ struct KidsPlayerOverlay: View {
         hudInteractiveTask?.cancel()
         showControls = false
         hudButtonsInteractive = true
+        isScrubbing = false
         showUpNextDrawer = false
         showSettingsPanel = false
         isExpandedFullscreen = false
@@ -4584,15 +4736,6 @@ struct KidsPlayerOverlay: View {
         showControls = false
         controlsAutoHideTask?.cancel()
         engine.ensurePlaying(videoId: vid.id, startSeconds: store.activeResumeSeconds)
-    }
-
-    private func toggleControlsHUD() {
-        HapticFeedback.selectionChanged()
-        if showControls {
-            hideControlsHUD()
-        } else {
-            revealControlsHUD()
-        }
     }
 
     private func openSettingsPanel(tab: PlayerSettingsTab) {
@@ -4770,18 +4913,21 @@ struct KidsPlayerOverlay: View {
     }
 
     private func requestOrientation(landscape: Bool) {
+        orientationResetTask?.cancel()
         if landscape {
             AppOrientationDelegate.applyOrientation(.landscapeRight)
-            Task { @MainActor in
+            orientationResetTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
                 if AppOrientationDelegate.orientationLock == .landscapeRight {
                     AppOrientationDelegate.orientationLock = .landscape
                 }
             }
         } else {
             AppOrientationDelegate.applyOrientation(.portrait)
-            Task { @MainActor in
+            orientationResetTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled else { return }
                 if AppOrientationDelegate.orientationLock == .portrait {
                     AppOrientationDelegate.orientationLock = AppOrientationDelegate.defaultUnlockedMask
                 }

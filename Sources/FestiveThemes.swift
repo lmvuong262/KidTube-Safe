@@ -278,11 +278,11 @@ enum FestiveTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 
 // MARK: - Illustrated Picture-Frame Video Card Decoration (Double Frame + Stitched Bottom + Cute Corner Characters)
 
-struct FestiveVideoCardFrameOverlay: View {
+struct FestiveVideoCardFrameOverlay: View, Equatable {
     let theme: FestiveTheme
     var cornerRadius: CGFloat = 19
     var showCornerCharacters: Bool = true
-    @Environment(\.colorScheme) private var colorScheme
+    let colorScheme: ColorScheme
 
     /// Outward bleed only when corner characters are enabled; small 2pt pad otherwise so stroke never clips.
     private var bleed: CGFloat { showCornerCharacters ? 18 : 2 }
@@ -928,11 +928,11 @@ struct FestiveVideoCardFrameOverlay: View {
 
 // MARK: - Enlarged Themed In-App Brand Logo (Crisp Larger Avatar & "Bắp Bơ TV" Wordmark)
 
-struct KidsTubeBrandMark: View {
+struct KidsTubeBrandMark: View, Equatable {
     let compact: Bool
     var narrow: Bool = false
     var theme: FestiveTheme = .classic
-    @Environment(\.colorScheme) private var colorScheme
+    var colorScheme: ColorScheme = .light
 
     var body: some View {
         let avatarSize: CGFloat = compact ? 38 : (narrow ? 40 : 44)
@@ -2051,7 +2051,7 @@ struct FestiveThemePickerSheet: View {
                             } label: {
                                 ZStack(alignment: .topTrailing) {
                                     VStack(spacing: 9) {
-                                        KidsTubeBrandMark(compact: true, theme: theme)
+                                        KidsTubeBrandMark(compact: true, theme: theme, colorScheme: .dark).equatable()
                                             .scaleEffect(1.18)
                                             .padding(.top, 4)
 
@@ -2161,13 +2161,15 @@ struct FestiveThemePickerSheet: View {
                                         Text(mode.title(lang: store.language))
                                             .font(.system(.caption, design: .rounded).weight(.bold))
                                     }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
                                     .background(active ? store.festiveTheme.accentColor : Color(uiColor: .secondarySystemFill))
-                                    .foregroundStyle(active ? .white : .primary)
-                                    .clipShape(Capsule())
+                                    .foregroundStyle(active ? Color.white : Color.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactileControlButtonStyle())
+                                .accessibilityLabel(mode.title(lang: store.language))
+                                .accessibilityAddTraits(active ? .isSelected : [])
                             }
                         }
                     }

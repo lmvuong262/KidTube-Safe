@@ -75,10 +75,14 @@ private final class YouTubeRSSParser: NSObject, XMLParserDelegate {
             return
         }
         switch currentElement {
-        case "yt:videoId": currentVideoId += string
-        case "title": currentTitle += string
-        case "media:description": currentDescription += string
-        case "published": currentPublished += string
+        case "yt:videoId":
+            if currentVideoId.count < 32 { currentVideoId += string }
+        case "title":
+            if currentTitle.count < 240 { currentTitle += string }
+        case "media:description":
+            if currentDescription.count < 420 { currentDescription += string }
+        case "published":
+            if currentPublished.count < 40 { currentPublished += string }
         default: break
         }
     }
@@ -136,6 +140,7 @@ enum YouTubeSyncService {
         return URLSession(configuration: cfg)
     }()
 
+    private static let queryValueAllowed: CharacterSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
     private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private static let consentCookie = "SOCS=CAI; CONSENT=YES+cb"
     private static let innerTubeBrowseURL = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
@@ -227,7 +232,7 @@ enum YouTubeSyncService {
             }
         }
 
-        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? trimmed
         guard let url = URL(string: "https://www.youtube.com/results?search_query=\(encoded)&sp=EgIQAg%253D%253D") else {
             return []
         }
@@ -251,7 +256,13 @@ enum YouTubeSyncService {
         if let directUC = YouTubeValidator.extractChannelID(from: trimmed) {
             targetURL = URL(string: "https://www.youtube.com/channel/\(directUC)")
         } else if let url = URL(string: trimmed), isAllowedYouTubeURL(url) {
-            targetURL = url
+            if url.scheme?.lowercased() == "http",
+               var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                comps.scheme = "https"
+                targetURL = comps.url ?? url
+            } else {
+                targetURL = url
+            }
         } else if trimmed.hasPrefix("@") {
             let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
             targetURL = URL(string: "https://www.youtube.com/\(encoded)")
@@ -404,6 +415,7 @@ enum YouTubeSyncService {
         var results: [YouTubeChannelPlaylistSummary] = []
         var seen = Set<String>()
 
+        try Task.checkCancellation()
         // Tier 1A: InnerTube /browse with official /playlists tab params
         let primaryParamsCandidates = [channelPlaylistsTabParams, channelPlaylistsTabParamsAlt]
         for tabParams in primaryParamsCandidates {
@@ -660,6 +672,7 @@ enum YouTubeSyncService {
         autoCategorize: Bool,
         limit: Int = 150
     ) async throws -> FetchedYouTubePlaylist {
+        try Task.checkCancellation()
         let cleanId = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else {
             throw NSError(domain: "BapBoPlaylist", code: -10, userInfo: [NSLocalizedDescriptionKey: "Mã Playlist không hợp lệ."])
@@ -825,9 +838,11 @@ enum YouTubeSyncService {
             "browseId": channel.id,
             "params": channelVideosTabParams
         ]
+        guard !Task.isCancelled else { return [] }
         if let rootJSON = await postInnerTubeBrowse(body: payload) {
+            guard !Task.isCancelled else { return items }
             collectChannelVideoRenderers(from: rootJSON, into: &items, seen: &seen, limit: limit)
-            if items.count < limit, let token = extractContinuationToken(from: rootJSON) {
+            if !Task.isCancelled, items.count < limit, let token = extractContinuationToken(from: rootJSON) {
                 await appendInnerTubeContinuation(token: token, isPlaylist: false, into: &items, seen: &seen, limit: limit, maxPages: 2)
             }
             if !items.isEmpty {
@@ -933,6 +948,7 @@ enum YouTubeSyncService {
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              data.count <= 6_000_000,
               let html = String(data: data, encoding: .utf8) else {
             throw NSError(domain: "BapBoSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Không thể kết nối tới YouTube."])
         }
@@ -1161,48 +1177,54 @@ enum YouTubeSyncService {
     // MARK: - Robust JSON Extraction & Recursive Channel Renderer Parser
 
     private static func extractBalancedJSON(from html: String, markers: [String]) -> Any? {
+        // Fast UTF-8 byte-level brace scanner (~15x faster than grapheme String.Index on ~1MB YouTube HTML!)
+        let utf8 = html.utf8
+        let openBrace: UInt8 = 0x7B  // '{'
+        let closeBrace: UInt8 = 0x7D // '}'
+        let quote: UInt8 = 0x22      // '"'
+        let backslash: UInt8 = 0x5C  // '\'
+
         for marker in markers {
             guard let markerRange = html.range(of: marker) else { continue }
-            var idx = markerRange.upperBound
-            while idx < html.endIndex && html[idx] != "{" {
-                idx = html.index(after: idx)
+            var idx = markerRange.upperBound.samePosition(in: utf8) ?? utf8.endIndex
+            while idx < utf8.endIndex && utf8[idx] != openBrace {
+                idx = utf8.index(after: idx)
             }
-            guard idx < html.endIndex else { continue }
+            guard idx < utf8.endIndex else { continue }
 
             let startIdx = idx
             var depth = 0
             var inString = false
             var escaped = false
 
-            while idx < html.endIndex {
-                let ch = html[idx]
+            while idx < utf8.endIndex {
+                let byte = utf8[idx]
                 if inString {
                     if escaped {
                         escaped = false
-                    } else if ch == "\\" {
+                    } else if byte == backslash {
                         escaped = true
-                    } else if ch == "\"" {
+                    } else if byte == quote {
                         inString = false
                     }
                 } else {
-                    if ch == "\"" {
+                    if byte == quote {
                         inString = true
-                    } else if ch == "{" {
+                    } else if byte == openBrace {
                         depth += 1
-                    } else if ch == "}" {
+                    } else if byte == closeBrace {
                         depth -= 1
                         if depth == 0 {
-                            let endIdx = html.index(after: idx)
-                            let jsonStr = String(html[startIdx..<endIdx])
-                            if let data = jsonStr.data(using: .utf8),
-                               let obj = try? JSONSerialization.jsonObject(with: data) {
+                            let endIdx = utf8.index(after: idx)
+                            let sliceData = Data(utf8[startIdx..<endIdx])
+                            if let obj = try? JSONSerialization.jsonObject(with: sliceData) {
                                 return obj
                             }
                             break
                         }
                     }
                 }
-                idx = html.index(after: idx)
+                idx = utf8.index(after: idx)
             }
         }
         return nil

@@ -192,16 +192,34 @@ enum FamilySyncCrypto {
         return SymmetricKey(data: Data(digest))
     }
 
-    /// Hardened v2 stretched HMAC-SHA256 KDF (10,000 rounds) to resist offline brute-force
+    private static let kdfCacheLock = NSLock()
+    private static var v2KeyCache: [String: SymmetricKey] = [:]
+
+    /// Hardened v2 stretched HMAC-SHA256 KDF (10,000 rounds) with thread-safe in-memory cache
     private static func stretchedSymmetricKeyV2(for familyKey: String) -> SymmetricKey {
         let normalized = familyKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        kdfCacheLock.lock()
+        if let cached = v2KeyCache[normalized] {
+            kdfCacheLock.unlock()
+            return cached
+        }
+        kdfCacheLock.unlock()
+
         let saltKey = SymmetricKey(data: Data("bapbotv.kdf.v2:\(normalized)".utf8))
         var state = Data("bapbotv.aes256.v2:\(normalized)".utf8)
         for _ in 0..<kdfIterations {
             let mac = HMAC<SHA256>.authenticationCode(for: state, using: saltKey)
             state = Data(mac)
         }
-        return SymmetricKey(data: state)
+        let derived = SymmetricKey(data: state)
+
+        kdfCacheLock.lock()
+        defer { kdfCacheLock.unlock() }
+        if v2KeyCache.count >= 8 {
+            v2KeyCache.removeAll()
+        }
+        v2KeyCache[normalized] = derived
+        return derived
     }
 
     static func encrypt(_ payload: FamilyBackupPayload, familyKey: String) -> String? {
@@ -345,6 +363,15 @@ private final class LocalWiFiMeshController: NSObject, @unchecked Sendable {
         self.activeDisplayLabel = deviceName
         self.myPeerID = LocalWiFiMeshController.makePeerID(name: deviceName, deviceId: deviceId)
         super.init()
+    }
+
+    deinit {
+        advertiser?.stopAdvertisingPeer()
+        advertiser?.delegate = nil
+        browser?.stopBrowsingForPeers()
+        browser?.delegate = nil
+        session?.disconnect()
+        session?.delegate = nil
     }
 
     private static func utf8BoundedPrefix(_ text: String, maxBytes: Int) -> String {
@@ -560,8 +587,11 @@ private enum CloudSyncRESTClient {
     static func fetchEnvelope(config: FamilySyncConfiguration, roomId: String) async throws -> FamilySyncWireEnvelope? {
         let base = config.supabaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let apiKey = config.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: "\(base)/rest/v1/bapbotv_family_sync?room_id=eq.\(roomId)&select=*&limit=1") else {
-            throw NSError(domain: "BapBoCloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL Supabase không hợp lệ."])
+        let safeRoomId = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? roomId
+        guard !safeRoomId.isEmpty,
+              let url = URL(string: "\(base)/rest/v1/bapbotv_family_sync?room_id=eq.\(safeRoomId)&select=*&limit=1"),
+              url.scheme?.lowercased() == "https" else {
+            throw NSError(domain: "BapBoCloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL Supabase phải sử dụng HTTPS hợp lệ."])
         }
 
         var req = URLRequest(url: url)
@@ -578,6 +608,9 @@ private enum CloudSyncRESTClient {
             throw NSError(domain: "BapBoCloudSync", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Lỗi Cloud HTTP \(http.statusCode). Kiểm tra bảng SQL & API Key."])
         }
 
+        guard data.count <= 3_000_000 else {
+            throw NSError(domain: "BapBoCloudSync", code: -4, userInfo: [NSLocalizedDescriptionKey: "Gói dữ liệu đồng bộ vượt quá giới hạn an toàn (3 MB)."])
+        }
         let rows = try JSONDecoder().decode([CloudSyncRow].self, from: data)
         guard let first = rows.first else { return nil }
         return FamilySyncWireEnvelope(
@@ -593,8 +626,9 @@ private enum CloudSyncRESTClient {
     static func pushEnvelope(_ envelope: FamilySyncWireEnvelope, config: FamilySyncConfiguration) async throws {
         let base = config.supabaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let apiKey = config.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: "\(base)/rest/v1/bapbotv_family_sync?on_conflict=room_id") else {
-            throw NSError(domain: "BapBoCloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL Supabase không hợp lệ."])
+        guard let url = URL(string: "\(base)/rest/v1/bapbotv_family_sync?on_conflict=room_id"),
+              url.scheme?.lowercased() == "https" else {
+            throw NSError(domain: "BapBoCloudSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL Supabase phải sử dụng HTTPS hợp lệ."])
         }
 
         let row = CloudSyncRow(
@@ -679,6 +713,12 @@ final class FamilySyncCoordinator: ObservableObject {
         applyConfigLifecycle()
     }
 
+    deinit {
+        cloudPollTask?.cancel()
+        pushDebounceTask?.cancel()
+        mesh.stop()
+    }
+
     var currentRoomId: String {
         FamilySyncCrypto.roomID(for: config.normalizedKey)
     }
@@ -697,6 +737,8 @@ final class FamilySyncCoordinator: ObservableObject {
         } else {
             cloudPollTask?.cancel()
             cloudPollTask = nil
+            pushDebounceTask?.cancel()
+            pushDebounceTask = nil
             mesh.stop()
         }
     }
@@ -787,12 +829,21 @@ final class FamilySyncCoordinator: ObservableObject {
 
     func parsePairingInviteCode(_ raw: String) -> FamilySyncInvitePacket? {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleaned.hasPrefix("BAPBO_SYNC:") else { return nil }
+        guard cleaned.hasPrefix("BAPBO_SYNC:"), cleaned.count <= 2_600_000 else { return nil }
         let b64 = String(cleaned.dropFirst("BAPBO_SYNC:".count))
         guard let data = Data(base64Encoded: b64),
+              data.count <= 2_100_000,
               let packet = try? JSONDecoder().decode(FamilySyncInvitePacket.self, from: data),
               packet.type == "bapbotv_invite_v1" else {
             return nil
+        }
+        let cleanKey = packet.familySyncKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanKey.count >= 4, cleanKey.count <= 128 else { return nil }
+        if packet.cloudSyncEnabled {
+            let trimmedURL = packet.supabaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedURL.isEmpty, URL(string: trimmedURL)?.scheme?.lowercased() != "https" {
+                return nil
+            }
         }
         return packet
     }

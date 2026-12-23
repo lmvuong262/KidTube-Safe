@@ -5,6 +5,7 @@ import CryptoKit
 import LocalAuthentication
 import ImageIO
 import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - Reusable Haptic Feedback Engine (Zero Per-Gesture Allocations)
 
@@ -201,14 +202,17 @@ enum ParentalSecurityVault {
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) else {
             return false
         }
-        return await withCheckedContinuation { continuation in
+        let ok: Bool = await withCheckedContinuation { continuation in
             context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, _ in
-                if success {
-                    clearLockoutOnBiometricSuccess()
-                }
                 continuation.resume(returning: success)
             }
         }
+        if ok {
+            await MainActor.run {
+                clearLockoutOnBiometricSuccess()
+            }
+        }
+        return ok
     }
 
     private static func readLegacyHashAndSalt() -> (hash: String, salt: String)? {
@@ -289,24 +293,32 @@ enum ParentalSecurityVault {
 // MARK: - Coalesced Memory-Safe Downsampled Image Cache (iPad Air 2 2GB RAM Ready)
 
 private actor ImageTaskCoalescer {
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private struct Entry {
+        let id: UUID
+        let task: Task<UIImage?, Never>
+    }
+
+    private var inFlight: [String: Entry] = [:]
 
     func run(for key: String, operation: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
         if let existing = inFlight[key] {
-            return await existing.value
+            return await existing.task.value
         }
+        let entryId = UUID()
         let task = Task<UIImage?, Never> {
             await operation()
         }
-        inFlight[key] = task
+        inFlight[key] = Entry(id: entryId, task: task)
         let result = await task.value
-        inFlight[key] = nil
+        if inFlight[key]?.id == entryId {
+            inFlight[key] = nil
+        }
         return result
     }
 
     func cancelAll() {
-        for task in inFlight.values {
-            task.cancel()
+        for entry in inFlight.values {
+            entry.task.cancel()
         }
         inFlight.removeAll()
     }
@@ -345,15 +357,20 @@ final class DownsampledImageCache: @unchecked Sendable {
         )
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     @objc private func handleMemoryWarning() {
         clearCache()
+        ChildPhotoStorage.clearMemoryCache()
     }
 
     func clearCache() {
         cache.removeAllObjects()
         failedLock.lock()
+        defer { failedLock.unlock() }
         failedURLs.removeAll()
-        failedLock.unlock()
         Task { [weak self] in
             await self?.coalescer.cancelAll()
         }
@@ -371,18 +388,17 @@ final class DownsampledImageCache: @unchecked Sendable {
 
     private func isMarkedFailed(_ url: URL) -> Bool {
         failedLock.lock()
-        let hit = failedURLs.contains(url.absoluteString)
-        failedLock.unlock()
-        return hit
+        defer { failedLock.unlock() }
+        return failedURLs.contains(url.absoluteString)
     }
 
     private func markFailed(_ url: URL) {
         failedLock.lock()
+        defer { failedLock.unlock() }
         if failedURLs.count > 600 {
             failedURLs.removeAll()
         }
         failedURLs.insert(url.absoluteString)
-        failedLock.unlock()
     }
 
     func cachedImage(for candidates: [URL], maxPixelSize: CGFloat = 1080) -> UIImage? {
@@ -425,7 +441,8 @@ final class DownsampledImageCache: @unchecked Sendable {
                     guard !Task.isCancelled,
                           let http = response as? HTTPURLResponse,
                           (200...299).contains(http.statusCode),
-                          !data.isEmpty else {
+                          !data.isEmpty,
+                          data.count <= 12_000_000 else {
                         if hasFallback { self.markFailed(url) }
                         continue
                     }
@@ -524,7 +541,9 @@ struct SafeThumbnailView: View {
                 return
             }
             if let cached = DownsampledImageCache.shared.cachedImage(for: urls, maxPixelSize: maxPixelSize) {
-                image = cached
+                if image !== cached {
+                    image = cached
+                }
                 return
             }
             // Clear stale previous thumbnail immediately so switching videos NEVER shows a mismatched frame
@@ -596,7 +615,8 @@ enum ChildPhotoStorage {
         }
         guard let data = square.jpegData(compressionQuality: 0.86) else { return nil }
         let safeId = String(childId.filter { $0.isLetter || $0.isNumber }.prefix(16))
-        let filename = "child_\(safeId)_\(Int(Date().timeIntervalSince1970)).jpg"
+        let nonce = String(UUID().uuidString.prefix(6).lowercased())
+        let filename = "child_\(safeId)_\(Int(Date().timeIntervalSince1970))_\(nonce).jpg"
         let url = photosDirectory.appendingPathComponent(filename)
         do {
             removePhotos(for: childId, keeping: filename)
@@ -632,10 +652,15 @@ enum ChildPhotoStorage {
             return cached
         }
         let url = photosDirectory.appendingPathComponent(filename)
-        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return nil }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty,
+              let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else { return nil }
         let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
         memoryCache.setObject(img, forKey: filename as NSString, cost: max(65_536, cost))
         return img
+    }
+
+    static func clearMemoryCache() {
+        memoryCache.removeAllObjects()
     }
 }
 
@@ -666,12 +691,27 @@ struct ChildPhotoPicker: UIViewControllerRepresentable {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true)
-            guard let provider = results.first?.itemProvider,
-                  provider.canLoadObject(ofClass: UIImage.self) else { return }
-            provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
-                if let img = obj as? UIImage {
+            guard let provider = results.first?.itemProvider else { return }
+            if provider.canLoadObject(ofClass: UIImage.self) {
+                provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+                    if let img = obj as? UIImage {
+                        DispatchQueue.main.async {
+                            self?.onPicked(img)
+                        }
+                    } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                        provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                            guard let data = data, let fallbackImg = UIImage(data: data) else { return }
+                            DispatchQueue.main.async {
+                                self?.onPicked(fallbackImg)
+                            }
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                    guard let data = data, let fallbackImg = UIImage(data: data) else { return }
                     DispatchQueue.main.async {
-                        self?.onPicked(img)
+                        self?.onPicked(fallbackImg)
                     }
                 }
             }

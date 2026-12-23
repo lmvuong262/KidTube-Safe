@@ -510,17 +510,23 @@ enum YouTubeValidator {
         return nil
     }
 
+    static func isTrustedYouTubeHost(_ rawHost: String) -> Bool {
+        let host = rawHost.lowercased()
+        let allowed = ["youtube.com", "youtu.be", "youtube-nocookie.com"]
+        return allowed.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
     static func extractVideoID(from input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isValidVideoID(trimmed) { return trimmed }
 
         guard let url = extractFirstURL(from: trimmed), let host = url.host?.lowercased() else { return nil }
-        guard host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com") else {
+        guard isTrustedYouTubeHost(host) else {
             return nil
         }
 
-        if host.contains("youtu.be") {
-            let candidate = url.pathComponents.last ?? ""
+        if host == "youtu.be" || host.hasSuffix(".youtu.be") {
+            let candidate = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }.first ?? ""
             return isValidVideoID(candidate) ? candidate : nil
         }
 
@@ -531,7 +537,7 @@ enum YouTubeValidator {
         }
 
         let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-        if let idx = parts.firstIndex(where: { $0 == "embed" || $0 == "shorts" || $0 == "v" }),
+        if let idx = parts.firstIndex(where: { $0 == "embed" || $0 == "shorts" || $0 == "live" || $0 == "v" }),
            idx + 1 < parts.count,
            isValidVideoID(parts[idx + 1]) {
             return parts[idx + 1]
@@ -565,7 +571,7 @@ enum YouTubeValidator {
         // 1. Parse URL query `?list=...` (even if pasted with surrounding text)
         if let url = extractFirstURL(from: trimmed),
            let host = url.host?.lowercased(),
-           (host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com")),
+           isTrustedYouTubeHost(host),
            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
            let list = items.first(where: { $0.name == "list" })?.value {
             let cleanList = list.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -608,8 +614,27 @@ enum YouTubeValidator {
 enum ColorHex {
     static func color(from hex: String) -> Color {
         let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        let normalized: String
+        switch cleaned.count {
+        case 3:
+            normalized = cleaned.map { "\($0)\($0)" }.joined()
+        case 6, 8:
+            normalized = cleaned
+        default:
+            return BrandPalette.orange
+        }
         var value: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&value)
+        guard Scanner(string: normalized).scanHexInt64(&value) else {
+            return BrandPalette.orange
+        }
+        if normalized.count == 8 {
+            return Color(
+                red: Double((value >> 24) & 0xFF) / 255.0,
+                green: Double((value >> 16) & 0xFF) / 255.0,
+                blue: Double((value >> 8) & 0xFF) / 255.0,
+                opacity: Double(value & 0xFF) / 255.0
+            )
+        }
         return Color(
             red: Double((value >> 16) & 0xFF) / 255.0,
             green: Double((value >> 8) & 0xFF) / 255.0,

@@ -61,7 +61,7 @@ struct BapBoTVApp: App {
                     switch phase {
                     case .active:
                         store.setAppActive(true)
-                        store.refreshDailyCountersIfNeeded()
+                        store.refreshDailyCountersIfNeeded(force: true)
                         store.evaluateScreenTimeLock()
                         store.performAutoRefreshIfNeeded(force: false)
                     case .inactive, .background:

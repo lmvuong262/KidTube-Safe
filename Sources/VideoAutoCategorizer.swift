@@ -101,6 +101,7 @@ enum VideoAutoCategorizer {
     ]
 
     private static let tokenSeparators = CharacterSet.alphanumerics.inverted
+    private static let viLocale = Locale(identifier: "vi_VN")
 
     static func classifyVideo(
         title: String,
@@ -109,13 +110,16 @@ enum VideoAutoCategorizer {
         fallback: LearningCategory
     ) -> [LearningCategory] {
         let titleNorm = normalize(title)
-        let descNorm = normalize(String((description ?? "").prefix(360)))
-        let channelNorm = normalize(channelName)
+        let rawDesc = description ?? ""
+        let hasDesc = !rawDesc.isEmpty
+        let hasChannel = !channelName.isEmpty
+        let descNorm = hasDesc ? normalize(String(rawDesc.prefix(360))) : ""
+        let channelNorm = hasChannel ? normalize(channelName) : ""
 
-        // Pre-tokenize once per video for O(1) short-keyword lookup
+        // Pre-tokenize once per video for O(1) short-keyword lookup (skips empty fields!)
         let titleTokens = Set(titleNorm.components(separatedBy: tokenSeparators))
-        let descTokens = Set(descNorm.components(separatedBy: tokenSeparators))
-        let channelTokens = Set(channelNorm.components(separatedBy: tokenSeparators))
+        let descTokens: Set<String> = hasDesc ? Set(descNorm.components(separatedBy: tokenSeparators)) : []
+        let channelTokens: Set<String> = hasChannel ? Set(channelNorm.components(separatedBy: tokenSeparators)) : []
 
         var scores: [LearningCategory: Int] = [:]
 
@@ -123,12 +127,12 @@ enum VideoAutoCategorizer {
             var score = 0
             for kw in rule.strong {
                 if matches(haystack: titleNorm, tokens: titleTokens, keyword: kw) { score += 4 }
-                if matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 2 }
-                if matches(haystack: channelNorm, tokens: channelTokens, keyword: kw) { score += 2 }
+                if hasDesc && matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 2 }
+                if hasChannel && matches(haystack: channelNorm, tokens: channelTokens, keyword: kw) { score += 2 }
             }
             for kw in rule.regular {
                 if matches(haystack: titleNorm, tokens: titleTokens, keyword: kw) { score += 2 }
-                if matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 1 }
+                if hasDesc && matches(haystack: descNorm, tokens: descTokens, keyword: kw) { score += 1 }
             }
             if score > 0 {
                 scores[rule.category] = score
@@ -163,7 +167,7 @@ enum VideoAutoCategorizer {
 
     private static func normalize(_ input: String) -> String {
         let folded = input
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: viLocale)
             .replacingOccurrences(of: "đ", with: "d")
             .replacingOccurrences(of: "Đ", with: "d")
             .lowercased()
