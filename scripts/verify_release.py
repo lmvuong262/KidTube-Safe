@@ -632,6 +632,16 @@ def main():
                 haptic_errs.append(f"{fn}: unknown HapticFeedback.{m.group(1)}()")
     check(not haptic_errs, f"All HapticFeedback calls valid ({sorted(haptic_methods)})", f"Invalid HapticFeedback calls: {haptic_errs}")
 
+    # Verify all BrandPalette.<member> usages match declared static properties on enum BrandPalette
+    bp_blk = contents["Models.swift"][contents["Models.swift"].index("enum BrandPalette {"):contents["Models.swift"].index("enum AppThemeMode:")]
+    bp_members = set(re.findall(r"static\s+(?:let|var)\s+(\w+)", bp_blk))
+    bp_errs = []
+    for fn, txt in contents.items():
+        for m in re.finditer(r"\bBrandPalette\.(\w+)", txt):
+            if m.group(1) not in bp_members:
+                bp_errs.append(f"{fn}: undefined BrandPalette.{m.group(1)}")
+    check(not bp_errs, f"All BrandPalette members verified ({sorted(bp_members)})", f"Undefined BrandPalette members: {bp_errs}")
+
     check(not theme_errs and sw_cnt >= 18, f"All {sw_cnt} `FestiveTheme` switches cover all 8 themes", f"Theme switch errors: {theme_errs}")
 
     # --- GATE 3: Embedded Player HTML & JS Bridge Integrity ---
@@ -1927,6 +1937,14 @@ def main():
         not raw_df_files and "private static func formatLogTime(_ date: Date) -> String" in parent_src,
         "Zero DateFormatter() Across Entire 11-File Codebase (100% Thread-Safe Calendar) PASSED",
         f"DateFormatter() still present in: {raw_df_files}",
+    )
+
+    # 10bt. Verify async `try? await` evaluateJavaScript inside scheduleLoadingSafetyDismiss (zero Xcode 27.2 async warning!)
+    check(
+        "_ = try? await self.webView?.evaluateJavaScript(" in sd_body
+        and "completionHandler: nil" not in sd_body,
+        "Zero Xcode 27.2 Async evaluateJavaScript Warning PASSED in scheduleLoadingSafetyDismiss()",
+        "Completion-handler evaluateJavaScript inside async Task still present in scheduleLoadingSafetyDismiss()!",
     )
 
 

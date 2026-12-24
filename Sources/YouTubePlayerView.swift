@@ -1658,9 +1658,8 @@ final class PersistentYouTubePlayerEngine: NSObject, ObservableObject {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled, let self = self, self.activePlaySeq == expectedSeq else { return }
             if self.isStartingPlayback && !self.isPlaying && self.isPlaybackActive {
-                self.webView?.evaluateJavaScript(
-                    "if (typeof window.bapBoForcePlay === 'function') { window.bapBoForcePlay(); }",
-                    completionHandler: nil
+                _ = try? await self.webView?.evaluateJavaScript(
+                    "if (typeof window.bapBoForcePlay === 'function') { window.bapBoForcePlay(); }"
                 )
             }
 

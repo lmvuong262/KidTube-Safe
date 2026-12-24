@@ -6,6 +6,7 @@ enum BrandPalette {
     static let red = Color(red: 0.91, green: 0.12, blue: 0.17)
     static let blue = Color(red: 0.15, green: 0.45, blue: 0.96)
     static let softYellow = Color(red: 0.98, green: 0.80, blue: 0.15)
+    static let orange = Color(red: 1.0, green: 0.42, blue: 0.21)
 }
 
 enum AppThemeMode: String, Codable, CaseIterable, Sendable {
